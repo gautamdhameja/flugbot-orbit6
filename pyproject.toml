@@ -1,5 +1,5 @@
 [project]
-name = "spreeair-starter"
+name = "flugbot-orbit6"
 version = "0.1.0"
 description = "Starter for the Strike Day at BER challenge: voice agent with LiveKit and Deepslate"
 requires-python = ">=3.12"

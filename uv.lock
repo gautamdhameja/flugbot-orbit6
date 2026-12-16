@@ -534,6 +534,33 @@ wheels = [
 ]
 
 [[package]]
+name = "flugbot-orbit6"
+version = "0.1.0"
+source = { virtual = "." }
+dependencies = [
+    { name = "aiohttp" },
+    { name = "certifi" },
+    { name = "deepslate-livekit" },
+    { name = "httpx" },
+    { name = "livekit-agents" },
+    { name = "livekit-api" },
+    { name = "numpy" },
+    { name = "python-dotenv" },
+]
+
+[package.metadata]
+requires-dist = [
+    { name = "aiohttp" },
+    { name = "certifi", specifier = ">=2026.11.20" },
+    { name = "deepslate-livekit", specifier = "==0.1.28" },
+    { name = "httpx" },
+    { name = "livekit-agents", specifier = "==1.9.3" },
+    { name = "livekit-api" },
+    { name = "numpy" },
+    { name = "python-dotenv" },
+]
+
+[[package]]
 name = "frozenlist"
 version = "1.8.0"
 source = { registry = "https://pypi.org/simple" }
@@ -1874,33 +1901,6 @@ wheels = [
     { url = "https://files.pythonhosted.org/packages/c5/6f/6292145099f72a153a710245f46ae43e5fb6c77bec1b6086cb76c12dc280/sounddevice-0.5.6-py3-none-win32.whl", hash = "sha256:b36b807eb02abd257198bf84b2af05e4fea199a9d2f0019014169c7136d45e9c", size = 1009627, upload-time = "2026-08-17T07:55:00.401Z" },
     { url = "https://files.pythonhosted.org/packages/8d/3e/cbc593c31a5f0d817b3fe97e64aa8461bd0f55cb07b67ce1b776296ae336/sounddevice-0.5.6-py3-none-win_amd64.whl", hash = "sha256:7f4162f514f007b0bf25a3ccfed3f1705bc2ec311888a90232729eec4f57a4f4", size = 1009630, upload-time = "2026-08-17T07:55:02.088Z" },
     { url = "https://files.pythonhosted.org/packages/60/a4/b0c21c9f215a6fd9606b8f8748c21212dc098e5d5a2d93068c50edcf19b4/sounddevice-0.5.6-py3-none-win_arm64.whl", hash = "sha256:c8ae19173e5f27f8c12d4b5eee2dbfe542cee125d591e663e0fb4dfb75246d45", size = 1009630, upload-time = "2026-08-17T07:55:03.689Z" },
-]
-
-[[package]]
-name = "spreeair-starter"
-version = "0.1.0"
-source = { virtual = "." }
-dependencies = [
-    { name = "aiohttp" },
-    { name = "certifi" },
-    { name = "deepslate-livekit" },
-    { name = "httpx" },
-    { name = "livekit-agents" },
-    { name = "livekit-api" },
-    { name = "numpy" },
-    { name = "python-dotenv" },
-]
-
-[package.metadata]
-requires-dist = [
-    { name = "aiohttp" },
-    { name = "certifi", specifier = ">=2026.11.20" },
-    { name = "deepslate-livekit", specifier = "==0.1.28" },
-    { name = "httpx" },
-    { name = "livekit-agents", specifier = "==1.9.3" },
-    { name = "livekit-api" },
-    { name = "numpy" },
-    { name = "python-dotenv" },
 ]
 
 [[package]]
