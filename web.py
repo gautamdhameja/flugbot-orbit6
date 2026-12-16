@@ -71,6 +71,18 @@ def _passenger_view(pnr: str, file: str, entries: list[dict], every_call: list[d
     }
 
 
+async def clear_calls(request: web.Request) -> web.Response:
+    """Delete the local call logs (transcripts, actions, hand-off context). The SpreeAir data is not touched.
+    The call running on the page, if any, keeps its log."""
+    try:
+        body = await request.json()
+    except ValueError:
+        body = {}
+    removed = call_log.clear(keep_room=(body or {}).get("keep_room"))
+    _live_cache.clear()
+    return web.json_response({"removed": removed})
+
+
 async def call(request: web.Request) -> web.Response:
     every_call = call_log.all_calls()
     file = request.query.get("file")
@@ -128,6 +140,7 @@ app.router.add_get("/token", token)
 app.router.add_get("/api/calls", calls)
 app.router.add_get("/api/call", call)
 app.router.add_get("/api/passenger/{pnr}", passenger)
+app.router.add_post("/api/calls/clear", clear_calls)
 
 if __name__ == "__main__":
     print(f"Call page: http://localhost:{PORT}")

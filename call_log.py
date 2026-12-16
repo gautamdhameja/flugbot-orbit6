@@ -133,6 +133,20 @@ def overview(name: str, entries: list[dict]) -> dict:
     }
 
 
+def clear(keep_room: str | None = None) -> int:
+    """Delete the local call logs. The log of keep_room (the call running on the page) stays. Returns how many."""
+    if not FOLDER.is_dir():
+        return 0
+    keep = f"-{re.sub(r'[^A-Za-z0-9_-]', '', keep_room)}.jsonl" if keep_room else None
+    removed = 0
+    for path in FOLDER.glob("*.jsonl"):
+        if keep and path.name.endswith(keep):
+            continue
+        path.unlink(missing_ok=True)
+        removed += 1
+    return removed
+
+
 def all_calls() -> list[dict]:
     """Overview of every call, newest first."""
     if not FOLDER.is_dir():

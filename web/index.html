@@ -11,6 +11,7 @@
   header { padding: 14px 24px; border-bottom: 1px solid var(--line); display: flex; align-items: baseline; gap: 12px; }
   header h1 { font-size: 19px; margin: 0; }
   header span { color: var(--muted); font-size: 14px; }
+  header #clearCalls { margin-left: auto; align-self: center; }
   main { display: grid; grid-template-columns: minmax(280px, 380px) 1fr; gap: 24px; padding: 20px 24px; max-width: 1200px; }
   @media (max-width: 820px) { main { grid-template-columns: 1fr; } }
   h2 { font-size: 13px; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); margin: 22px 0 8px; }
@@ -46,7 +47,9 @@
 </style>
 </head>
 <body>
-<header><h1>SpreeAir Rebooking Hotline</h1><span>Strike at BER · live agent console</span></header>
+<header><h1>SpreeAir Rebooking Hotline</h1><span>Strike at BER · live agent console</span>
+  <button class="small" id="clearCalls" title="Deletes the call logs stored on this computer">Clear call history</button>
+</header>
 <main>
   <section>
     <h2>Call</h2>
@@ -138,8 +141,8 @@ const DEST = { AMS: "Amsterdam", CGN: "Cologne Bonn", CPH: "Copenhagen", DUS: "D
   LIS: "Lisbon", MUC: "Munich", PMI: "Palma de Mallorca", STR: "Stuttgart", VIE: "Vienna", ZRH: "Zurich" };
 const STATUS = { GESTRANDET: "Stranded", UMGEBUCHT: "Rebooked", HOTEL: "Hotel booked", BAHN: "Rail voucher issued" };
 const FIELD = { aktuellerFlug: "Current flight", status: "Status", ursprungsflug: "Original flight", ziel: "Destination" };
-const ACTION = { rebook_passenger: "Rebooked", book_hotel: "Hotel booked", issue_rail_voucher: "Rail voucher issued", request_callback: "Callback requested" };
-const TOOL = { look_up_booking: "Looked up booking", verify_last_name: "Checked last name", identify_without_pnr: "Identified by name", find_alternative_flights: "Searched flights",
+const ACTION = { outside_this_call: "Changed outside this call", rebook_passenger: "Rebooked", book_hotel: "Hotel booked", issue_rail_voucher: "Rail voucher issued", request_callback: "Callback requested" };
+const TOOL = { check_for_updates: "Checked for changes", look_up_booking: "Looked up booking", verify_last_name: "Checked last name", identify_without_pnr: "Identified by name", find_alternative_flights: "Searched flights",
   rebook_passenger: "Rebooking", book_hotel: "Hotel", issue_rail_voucher: "Rail voucher", request_callback: "Callback" };
 
 function el(tag, cls, text) {
@@ -281,6 +284,26 @@ function renderActions(data) {
     ul.append(li);
   }
 }
+
+document.getElementById("clearCalls").onclick = async () => {
+  const btn = document.getElementById("clearCalls");
+  const msg = currentRoom
+    ? "Delete the stored transcripts, agent actions and hand-off context of all earlier calls?\n\nThe call running now keeps its log. Bookings in the SpreeAir system are not changed. This cannot be undone."
+    : "Delete the stored transcripts, agent actions and hand-off context of all calls?\n\nBookings in the SpreeAir system are not changed. This cannot be undone.";
+  if (!confirm(msg)) return;
+  btn.disabled = true;
+  try {
+    const r = await fetch("/api/calls/clear", {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ keep_room: currentRoom }),
+    }).then(r => r.json());
+    viewingFile = null;
+    render.lastLive = {};
+    if (!currentRoom) log.innerHTML = '<p class="empty">The conversation appears here during a call.</p>';
+    status.textContent = currentRoom ? status.textContent : `Call history cleared (${r.removed} call(s)).`;
+    await refresh();
+  } finally { btn.disabled = false; }
+};
 
 function renderCalls(list) {
   const ul = document.getElementById("calls");

@@ -4,7 +4,7 @@ Starter for the Deepslate GmbH challenge. You build the rebooking hotline of the
 with LiveKit and Deepslate. By the end of a call, something must actually have happened in the system: a rebooking,
 a hotel, a rail voucher, or a callback. An agent that merely claims success does not count.
 
-The agent speaks English and German via Deepslate (it follows the caller's language), with a calm tone and patient turn-taking. Coughs, sneezes and background noise don't cut it off: speech detection is tuned with `DEEPSLATE_VAD_CONFIDENCE`, `DEEPSLATE_VAD_START_MS` and `DEEPSLATE_VAD_MIN_VOLUME` in `.env.local`, and the call page cleans the microphone audio. Its tools cover the whole API:
+The agent speaks English and German via Deepslate (it follows the caller's language), with a calm tone and patient turn-taking. Coughs, sneezes and background noise don't cut it off: speech detection is tuned with `DEEPSLATE_VAD_CONFIDENCE`, `DEEPSLATE_VAD_START_MS` and `DEEPSLATE_VAD_MIN_VOLUME` in `.env.local`, and the call page cleans the microphone audio. During a call it keeps re-checking the caller's booking, their flights and the rules (`LIVE_CHECK_INTERVAL_S`), re-checks right before and after every booking, and tells the caller when something changes. Its tools cover the whole API:
 look up a booking by PNR and then verify the last name (or identify by name and destination), alternative flights, rebooking, hotel, rail voucher and
 callback. Each tool checks the strike rules in code before it changes anything, acts only on passengers looked up
 and flights offered in the same call, and re-reads the passenger after every write to check the change shows up.
@@ -85,7 +85,8 @@ The same page is the agent console for the demo. Next to the call button it show
 booking and current status, what changed during the call, earlier calls with the same PNR, the agent's actions, and
 a hand-off summary for a colleague. Click a call under **Recent calls** to look at it again later. The panel reads
 the call logs in `logs/calls/`; **Refresh from API** reads the passenger live (at most once per 30 seconds, because
-the API is rate limited).
+the API is rate limited). **Clear call history** (top right) deletes the stored call logs after a confirmation; a call in
+progress keeps its log, and bookings in the SpreeAir system are not changed.
 
 On first start, macOS asks whether `livekit-server` may accept incoming connections: allow it. After switching
 Wi-Fi networks, restart `start.sh`.

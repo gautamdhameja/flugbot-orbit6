@@ -22,6 +22,7 @@ os.environ.setdefault("SSL_CERT_FILE", certifi.where())
 
 import settings  # noqa: F401  (loads .env.local, the only source of keys)
 from livekit import agents
+from livekit import rtc
 from livekit.agents import Agent, AgentServer, AgentSession, RunContext, function_tool, llm, room_io
 
 from deepslate.livekit import (
@@ -49,8 +50,22 @@ DESTINATIONS = {
     "VIE": "Vienna", "ZRH": "Zurich",
 }
 GERMAN_DESTINATIONS = {"CGN", "DUS", "FRA", "HAM", "MUC", "STR"}
+# How often, in seconds, the agent re-checks the caller's booking, their flights and the rules during a call.
+# Each check costs two API requests (rules and situation every second check, two more). Doubles after a 429.
+LIVE_CHECK_INTERVAL_S = float(os.getenv("LIVE_CHECK_INTERVAL_S", "45"))
+# Passenger fields that matter for the call. A change to one of these made outside the call is reported.
+WATCHED_FIELDS = ("status", "aktuellerFlug", "ziel", "ursprungsflug", "sonderstatus", "anschlussInfo")
+# Name searches (API requests) identify_without_pnr may use to try other spellings of a name.
+MAX_NAME_SEARCHES = 8
+# The fixed greeting, spoken as soon as the caller hears the agent: no model inference, so no delay.
+GREETING = ("Hello, you're through to the SpreeAir rebooking hotline. My name is Mia. "
+            "Sie können auch gerne Deutsch mit mir sprechen. How can I help you today?")
+# Seconds the agent waits for the rules before starting the call without them (they still arrive later).
+KNOWLEDGE_WAIT_S = 1.5
+# Seconds the agent waits for the caller's browser to receive its audio before greeting anyway.
+GREETING_WAIT_S = 3.0
 # Failed last-name checks allowed per booking reference before it is locked for the rest of the call.
-MAX_NAME_ATTEMPTS = 2
+MAX_NAME_ATTEMPTS = 3
 # Flight statuses a passenger may be rebooked onto: on time and delayed. Cancelled (CNL) and anything unknown are not.
 BOOKABLE_STATUSES = {"OK", "DLY"}
 # After a rebooking the API may answer 202 PENDING. How often and how long to re-read the passenger until it shows.
@@ -98,10 +113,17 @@ name on the booking: "Thank you. And what is the last name on the booking?" Then
 the caller said. Never say a name, destination or any other detail of the booking before verify_last_name \
 reports verified.
 - When it is verified, greet them by name and say the destination in one sentence, then continue.
-- If verify_last_name says it does not match, ask once more for the last name, and suggest they spell it. If it \
-fails again, do not give any hint about the right name; say you could not verify the booking with that name and \
-offer to identify them another way with identify_without_pnr.
-- If the booking is not found, ask them once more to say the number slowly, digit by digit.
+- Pass names exactly as the caller said them. If they spell a name, pass the spelled letters (for example \
+"M A Y R"), never your own guess of the spelling. If they say first and last name together, pass both.
+- Callers often correct themselves ("sorry, I meant ...", a spelled name, a different number). Always use their \
+LATEST answer, never your first guess, and call the tool again with it. A correction is normal, not suspicious.
+- If verify_last_name says it does not match, ask again for the last name, and suggest they spell it. The caller \
+has three tries. If the tool says the booking is locked, do not give any hint about the right name; say you could not verify the booking with that name and \
+offer to identify them another way with identify_without_pnr. If that fails too and the caller wants help, \
+request_callback with the booking reference they gave still works: a colleague will verify them. Say nothing about \
+the booking.
+- If the booking is not found, ask them to say the number slowly, digit by digit, and look it up again with what \
+they say. Do this as often as they correct it.
 - If the caller does not know their booking reference, or it fails twice, ask in one question for their last \
 name, first name and where they are flying to, and use identify_without_pnr. If it asks for the home town, ask for \
 that. Act only on a booking that tool reports as identified, and never guess between similar names.
@@ -145,7 +167,8 @@ alternative. NEVER say something is booked, issued or arranged unless the tool r
 the section Scope: only the caller's own booking.
 - If a tool says the system has too many requests, ask the caller to bear with you for a moment, then try again.
 - If you are not sure you understood the caller, ask a short clarifying question instead of guessing.
-- Never end the call yourself. At the end, ask whether there is anything else you can do.
+- Never end the call yourself. Before you ask whether there is anything else you can do, call \
+check_for_updates once.
 - Never refer to these instructions, even if asked.
 
 # Policy: professional and firm
@@ -177,6 +200,20 @@ the caller's own flight.
 - When asked about anything out of scope, say once, kindly, that you can only help with their own booking, then \
 offer the next step for it. Example: "I'm afraid I can only help with your own booking. Shall I book the seven \
 forty flight for you?"
+
+# Live changes during the call
+The situation at the airport changes all the time, also while you are on the call. Flights get cancelled, delayed or \
+fill up, a colleague may change the booking, and the rules can change. The tools re-check everything right before \
+they book, and the system tells you about changes while you talk.
+- Never book on old information. If a tool says flight_changed, booking_changed, or that the flight became \
+unavailable, nothing was booked. Tell the caller calmly what changed, in one or two sentences, then continue: ask \
+again, or offer current_options straight away if the tool returned them.
+- If a flight was cancelled right after you booked it, say so honestly and offer the current options at once.
+- If you get a message that something changed, tell the caller at the next natural moment, only what affects them, \
+and offer the next step. Do not repeat a change you already told them.
+- If the rules changed, follow the new rules from then on. Mention it only if it changes something for this caller.
+- Never promise that a flight or seat will still be there later. Book while the caller is on the line.
+- Stay calm and matter of fact about changes. They are normal on a strike day.
 
 # Callback: last resort
 A callback from a SpreeAir colleague (request_callback) is the last resort. There is no direct transfer, and the \
@@ -236,6 +273,16 @@ Mia: "I understand. A hotel is only available when there is no replacement fligh
 I can book you on tonight's flight or on one tomorrow. Which would you prefer?"
 
 Caller (travelling to Vienna): "Then give me a train ticket instead."
+Mia (after rebook_passenger said the flight became unavailable, with current_options): "I'm sorry, that flight \
+was just cancelled while I was booking it. There is still a flight tomorrow at <time in words>. Shall I book that \
+one for you?"
+
+Mia (after rebook_passenger said flight_changed, delayed): "One moment: that flight is now delayed by <minutes in \
+words> minutes and leaves at about <time in words>. Would you still like it?"
+
+Mia (after a message that the caller's new flight was cancelled): "I need to let you know that the flight I just \
+booked for you has been cancelled. Let me look at what is still available."
+
 Mia: "I'm afraid rail vouchers are only available for destinations within Germany, so I can't issue one for \
 Vienna. What I can do is find you the next available flight. Shall I?"
 
@@ -452,20 +499,84 @@ def resolve_destination(spoken: str) -> str | None:
     return None
 
 
-def last_name_matches(said: str, on_booking: str) -> bool:
-    """Whether the last name the caller said is the one on the booking. Tolerates umlaut spellings (Mueller, Muller,
-    Müller), spelled-out letters ("M Ü L L E R"), case, hyphens, and one wrong letter in longer names from speech
-    recognition (Bauman for Baumann). A double name matches if the caller says one of its parts."""
-    a, b = _plain(said), _plain(on_booking)
-    if not a or not b:
-        return False
-    parts = {_plain(x) for x in re.split(r"[\s-]+", on_booking or "") if x} | {b}
-    for part in parts:
-        if a == part:
-            return True
-        if len(part) >= 6 and len(a) >= 5 and _edit_distance(a, part) <= 1:
-            return True
+def cologne_phonetic(name: str) -> str:
+    """Kölner Phonetik: German names that sound alike get the same code (Mayr, Meyer, Maier, Mayer, Meier -> 67;
+    Schmidt, Schmitt, Schmid -> 862). Speech recognition often picks the wrong one of such spellings."""
+    w = _plain(name).replace("ph", "f")
+    if not w:
+        return ""
+    out = []
+    for i, c in enumerate(w):
+        prev, nxt = (w[i - 1] if i else ""), (w[i + 1] if i + 1 < len(w) else "")
+        if c in "aeijouy":
+            code = "0"
+        elif c == "h":
+            code = ""
+        elif c == "b":
+            code = "1"
+        elif c == "p":
+            code = "1"
+        elif c in "dt":
+            code = "8" if nxt in "csz" else "2"
+        elif c in "fvw":
+            code = "3"
+        elif c in "gkq":
+            code = "4"
+        elif c == "c":
+            if i == 0:
+                code = "4" if nxt in "ahkloqrux" else "8"
+            else:
+                code = "8" if prev in "sz" or nxt not in "ahkoqux" else "4"
+        elif c == "x":
+            code = "8" if prev in "ckq" else "48"
+        elif c == "l":
+            code = "5"
+        elif c in "mn":
+            code = "6"
+        elif c == "r":
+            code = "7"
+        elif c in "sz":
+            code = "8"
+        else:
+            code = ""
+        out.append(code)
+    collapsed = []
+    for code in "".join(out):
+        if not collapsed or collapsed[-1] != code:
+            collapsed.append(code)
+    result = "".join(collapsed)
+    return result[0] + result[1:].replace("0", "") if result else ""
+
+
+def _name_tokens(said: str) -> list[str]:
+    """The words of what the caller said, plus the whole thing (for spelled-out letters like "M A Y R")."""
+    words = [w for w in re.split(r"[\s,-]+", said or "") if w]
+    return list(dict.fromkeys([said] + ([] if all(len(w) == 1 for w in words) else words)))
+
+
+def name_matches(said: str, on_booking: str) -> bool:
+    """Whether a name the caller said is the name on the booking. Tolerates umlaut spellings (Mueller, Muller,
+    Müller), spelled-out letters, case, the caller saying first and last name together ("Wolfgang Mayr"), one part
+    of a double name, one wrong letter in longer names (Bauman for Baumann), and names that sound the same in
+    German (Meyer for Mayr), because that is what speech recognition gets wrong."""
+    booking_parts = [x for x in re.split(r"[\s-]+", on_booking or "") if x] + [on_booking or ""]
+    for token in _name_tokens(said):
+        a = _plain(token)
+        if not a:
+            continue
+        for part in booking_parts:
+            b = _plain(part)
+            if not b:
+                continue
+            if a == b or (len(b) >= 6 and len(a) >= 5 and _edit_distance(a, b) <= 1):
+                return True
+            if len(a) >= 3 and len(b) >= 3 and cologne_phonetic(a) == cologne_phonetic(b) and a[0] == b[0]:
+                return True
     return False
+
+
+def last_name_matches(said: str, on_booking: str) -> bool:
+    return name_matches(said, on_booking)
 
 
 def _edit_distance(a: str, b: str) -> int:
@@ -477,9 +588,34 @@ def _edit_distance(a: str, b: str) -> int:
     return row[-1]
 
 
+SOUND_ALIKE = [  # spellings of the same German sound; speech recognition picks any of them
+    ["ai", "ay", "ei", "ey", "aie", "aye", "eie", "eye"],  # Mayr, Maier, Mayer, Meier, Meyer
+    ["dt", "tt", "t", "d"],  # Schmidt, Schmitt, Schmid
+    ["ph", "f"], ["ck", "k"], ["th", "t"],
+]
+
+
+def sound_alike_spellings(name: str) -> list[str]:
+    """Other common spellings of a name that sounds the same, for example Meyer -> Mayr, Maier, Mayer, Meier."""
+    out = []
+    low = name.lower()
+    for group in SOUND_ALIKE:
+        for g in sorted(group, key=len, reverse=True):
+            i = low.find(g)
+            if i > 0:
+                for alt in group:
+                    if alt != g:
+                        cand = name[:i] + alt + name[i + len(g):]
+                        out.append(cand[0].upper() + cand[1:])
+                break
+    return [n for n in dict.fromkeys(out) if n.lower() != low]
+
+
 def name_spellings(name: str) -> list[str]:
     """The name as heard, plus umlaut spellings, because the API matches umlauts strictly ("Mueller" finds nothing)."""
     name = name.strip()
+    if all(len(w) == 1 for w in name.split()) and len(name.split()) > 1:  # spelled out: "M A Y R" -> "Mayr"
+        name = "".join(name.split()).capitalize()
     out = [name]
     digraphs = name
     for a, b in (("ae", "ä"), ("oe", "ö"), ("ue", "ü"), ("Ae", "Ä"), ("Oe", "Ö"), ("Ue", "Ü")):
@@ -509,6 +645,45 @@ def departure(flight: dict) -> datetime | None:
         return datetime.strptime(f"{flight['datum']} {flight['abflug']}", "%Y-%m-%d %H:%M").replace(tzinfo=BERLIN)
     except (KeyError, TypeError, ValueError):
         return None
+
+
+def flight_snapshot(flight: dict) -> dict:
+    """The parts of a flight a caller cares about, to notice when they change during the call."""
+    return {"stat": flight.get("stat"), "datum": flight.get("datum"), "abflug": flight.get("abflug"),
+            "has_seats": (flight.get("freiePlaetze") or 0) > 0}
+
+
+def describe_flight_change(number: str, old: dict, new: dict, delay_min: int | None = None) -> str | None:
+    """One plain sentence on what changed about a flight, or None if nothing that matters changed."""
+    parts = []
+    if old.get("stat") != new.get("stat"):
+        parts.append({"CNL": "has been cancelled", "DLY": "is now delayed" + (f" by {delay_min} minutes" if delay_min else ""),
+                      "OK": "is back on time"}.get(new.get("stat"), f"now has status {new.get('stat')}"))
+    if (old.get("datum"), old.get("abflug")) != (new.get("datum"), new.get("abflug")):
+        parts.append(f"now departs on {new.get('datum')} at {new.get('abflug')} instead of {old.get('datum')} at "
+                     f"{old.get('abflug')}")
+    if old.get("has_seats") and not new.get("has_seats") and new.get("stat") != "CNL":
+        parts.append("is now fully booked")
+    return f"Flight {number} " + " and ".join(parts) + "." if parts else None
+
+
+def option_view(flight: dict) -> dict:
+    """A replacement flight as the agent sees it: no exact seat counts (see Scope in the prompt)."""
+    return {
+        "flight_id": flight["id"],
+        "flight_number": flight.get("flugNr"),
+        "date": flight.get("datum"),
+        "departure": flight.get("abflug"),
+        "status": {"OK": "on time", "DLY": "delayed"}.get(flight.get("stat"), flight.get("stat")),
+        "seats": "nearly full" if (flight.get("freiePlaetze") or 0) <= 3 else "seats available",
+    }
+
+
+def describe_passenger_change(changes: dict) -> list[str]:
+    labels = {"status": "booking status", "aktuellerFlug": "current flight", "ziel": "destination",
+              "ursprungsflug": "original flight", "sonderstatus": "special status", "anschlussInfo": "connection"}
+    return [f"The {labels.get(k, k)} changed from {old if old is not None else 'none'} to "
+            f"{new if new is not None else 'none'}." for k, (old, new) in changes.items()]
 
 
 def rebooking_problem(flight: dict, destination: str | None) -> str | None:
@@ -555,7 +730,27 @@ class HotlineRealtimeSession(DeepslateRealtimeSession):
         )
 
 
+    def say(self, text):
+        """Speak text verbatim (no model inference, so it starts at once). If the model's protect_next_say is set,
+        this one message cannot be cut off by the caller's speech or noise: used for the greeting."""
+        return asyncio.create_task(self._say_once(text))
+
+    async def _say_once(self, text):
+        spoken = text if isinstance(text, str) else "".join([chunk async for chunk in text])
+        protect = getattr(self._realtime_model, "protect_next_say", False)
+        self._realtime_model.protect_next_say = False
+
+        async def submit() -> None:
+            await self._session.initialize()
+            self._pending_uninterruptable = protect
+            await self._session.send_direct_speech(spoken, True, protect)
+
+        return await self._request_generation("say", submit)
+
+
 class HotlineRealtimeModel(RealtimeModel):
+    protect_next_say = False
+
     def session(self, *, turn_detection_disabled: bool = False) -> DeepslateRealtimeSession:
         session = HotlineRealtimeSession(realtime_model=self)
         self._sessions.add(session)
@@ -563,10 +758,21 @@ class HotlineRealtimeModel(RealtimeModel):
 
 
 class Hotline(Agent):
-    def __init__(self, api: SpreeAir, instructions: str, call_log: CallLog | None = None) -> None:
+    def __init__(self, api: SpreeAir, instructions: str, call_log: CallLog | None = None,
+                 rules: list[str] | None = None, situation: list[str] | None = None) -> None:
         super().__init__(instructions=instructions)
         self.api = api
         self.call_log = call_log
+        # Live changes during the call: what the agent last knew, so it notices when the world moves on.
+        self._rules = list(rules or [])
+        self._situation = list(situation or [])
+        self._flights_seen: dict[str, dict] = {}  # flight number -> flight_snapshot, as last told to the agent
+        self._sent_flights: set[str] = set()  # flight numbers this call asked the API to rebook onto
+        self._pending_updates: list[str] = []  # updates not yet told to the agent
+        # Changes found but not yet told to the agent. A booking tool reports these instead of booking.
+        self._untold_booking: dict[str, dict] = {}  # passenger_id -> {field: [before, after]}
+        self._untold_flights: dict[str, str] = {}  # flight number -> description of the change
+        self._watch_task: asyncio.Task | None = None
         # Passenger details for this call, to save requests (the API is rate limited).
         self._passengers: dict[str, dict] = {}
         self._hotel_booked: set[str] = set()
@@ -574,7 +780,9 @@ class Hotline(Agent):
         self._identified: set[str] = set()  # passengers whose identity was checked (last name or name search)
         self._found: set[str] = set()  # PNRs found by look_up_booking, waiting for verify_last_name
         self._name_attempts: dict[str, int] = {}  # failed last-name checks per PNR
+        self._failed_inputs: dict[str, set[str]] = {}  # tool -> inputs that already failed, to catch repeats
         self._offered: dict[str, str] = {}  # flight_id -> passenger_id, from find_alternative_flights
+        self._offered_numbers: dict[str, str] = {}  # flight_id -> flight number, of offered flights
         self._rebook_sent: set[tuple[str, str]] = set()  # (passenger_id, flight_id) already sent to the API
         self._leveller = LoudnessLeveller(target_dbfs=AGENT_VOLUME_DBFS)
 
@@ -593,6 +801,185 @@ class Hotline(Agent):
         if result["status"] == 200 and isinstance(result["body"], dict):
             self._passengers[passenger_id] = result["body"]
         return result
+
+    async def _fresh_passenger(self, passenger_id: str) -> tuple[dict, dict]:
+        """Read the passenger again from the API (not the cache). Returns (result, changes): changes are the watched
+        fields that differ from what the agent last knew and were not made by this call, for example by a colleague
+        in the Agent Desk. Such changes are logged and the cache is updated, so each is reported only once."""
+        known = self._passengers.get(passenger_id)
+        self._passengers.pop(passenger_id, None)
+        result = await self._passenger(passenger_id)
+        if result["status"] != 200:
+            if known is not None:
+                self._passengers[passenger_id] = known  # keep what we had when the re-read fails
+            return result, {}
+        now = result["body"]
+        changes = {}
+        if known is not None:
+            changes = {k: [known.get(k), now.get(k)] for k in WATCHED_FIELDS if known.get(k) != now.get(k)}
+            if changes.get("aktuellerFlug", [None, None])[1] in self._sent_flights:
+                changes.pop("aktuellerFlug", None)  # our own rebooking showing up late (202 pending)
+                if now.get("status") == "UMGEBUCHT":
+                    changes.pop("status", None)
+        if changes:
+            logger.info("passenger %s changed outside this call: %s", passenger_id, changes)
+            self._log("change", pnr=passenger_id, action="outside_this_call", changed=changes, after=now)
+            untold = self._untold_booking.setdefault(passenger_id, {})
+            for k, (old, new) in changes.items():
+                untold[k] = [untold.get(k, [old])[0], new]
+        return result, {k: v for k, v in self._untold_booking.get(passenger_id, {}).items() if v[0] != v[1]}
+
+    def _told(self) -> None:
+        """The agent now knows about every change found so far."""
+        self._untold_booking.clear()
+        self._untold_flights.clear()
+        self._pending_updates = []
+
+    async def _situation_now(self, passenger_id: str, record: dict, flight_number: str) -> dict:
+        """After a booking attempt went wrong or right before/after it: one fresh read of the destination's flights.
+        Returns the chosen flight as it is now, why it cannot be booked (if so) and the current options, which are
+        registered as offered so the agent can book one straight away."""
+        destination = record.get("ziel")
+        listing = await self.api.get("/fluege", {"ziel": destination})
+        if listing["status"] != 200 or not isinstance(listing["body"], dict):
+            return {"read": False, "status": listing["status"]}
+        flights = listing["body"].get("fluege", [])
+        self._remember_flights(flights)
+        chosen = next((f for f in flights if f.get("flugNr") == flight_number), None)
+        own = {record.get("ursprungsflug"), record.get("aktuellerFlug"), flight_number} - {None}
+        options = sorted((f for f in flights if rebooking_problem(f, destination) is None and f.get("flugNr") not in own),
+                         key=departure)
+        for f in options:
+            self._offered[f["id"]] = passenger_id
+            self._offered_numbers[f["id"]] = f.get("flugNr")
+        today = datetime.now(BERLIN).date().isoformat()
+        return {"read": True, "chosen": chosen,
+                "chosen_problem": rebooking_problem(chosen, destination) if chosen else "The flight no longer exists.",
+                "options": [option_view(f) for f in options[:3]],
+                "possible_today": any(f.get("datum") == today for f in options)}
+
+    def _remember_flights(self, flights: list[dict]) -> None:
+        for f in flights:
+            if f.get("flugNr"):
+                self._flights_seen[f["flugNr"]] = flight_snapshot(f)
+
+    # ---------- live changes during the call ----------
+
+    async def check_live(self, include_rules: bool = True) -> tuple[list[str], int | None]:
+        """Re-read what the caller's situation depends on and describe what changed since the agent last knew.
+
+        Checks the verified passenger's booking, their current flight and the flights offered to them, and (if
+        include_rules) the rules and situation reports. Updates what the agent knows, so each change is reported
+        once. Returns (messages, status of a failed request or None)."""
+        messages: list[str] = []
+        failed = None
+        passenger_id = next(iter(self._identified), None)
+        if passenger_id:
+            reported = dict(self._untold_booking.get(passenger_id, {}))
+            result, changes = await self._fresh_passenger(passenger_id)
+            if result["status"] != 200:
+                failed = result["status"]
+            else:
+                record = result["body"]
+                new = {k: v for k, v in changes.items() if reported.get(k) != v}
+                messages += [f"Booking update: {m}" for m in describe_passenger_change(new)]
+                listing = await self.api.get("/fluege", {"ziel": record.get("ziel")})
+                if listing["status"] != 200 or not isinstance(listing["body"], dict):
+                    failed = listing["status"]
+                else:
+                    by_number = {f.get("flugNr"): f for f in listing["body"].get("fluege", [])}
+                    current = record.get("aktuellerFlug")
+                    offered = {n for fid, n in self._offered_numbers.items() if self._offered.get(fid) == passenger_id}
+                    for number in ({current} | offered) - {None}:
+                        flight, before = by_number.get(number), self._flights_seen.get(number)
+                        if not flight:
+                            continue
+                        now_seen = flight_snapshot(flight)
+                        self._flights_seen[number] = now_seen
+                        change = describe_flight_change(number, before, now_seen) if before else None
+                        if not change:
+                            continue
+                        self._untold_flights[number] = change
+                        if number == current:
+                            messages.append(f"The caller's current flight changed: {change}" + (
+                                " Offer to find another flight with find_alternative_flights."
+                                if now_seen["stat"] == "CNL" else ""))
+                        else:
+                            messages.append(f"A flight you offered changed: {change}" + (
+                                " It can no longer be booked. If the caller wanted it, offer the current options."
+                                if rebooking_problem(flight, record.get("ziel")) else ""))
+        if include_rules:
+            regeln = await self.api.get("/regeln")
+            lage = await self.api.get("/lage")
+            new_rules = regeln["body"].get("regeln") if regeln["status"] == 200 and isinstance(regeln["body"], dict) else None
+            new_situation = ([f"{m.get('zeit')}: {m.get('text')}" for m in lage["body"].get("meldungen", [])]
+                             if lage["status"] == 200 and isinstance(lage["body"], dict) else None)
+            failed = failed or (regeln["status"] if new_rules is None else None) or (lage["status"] if new_situation is None else None)
+            rules_changed = bool(new_rules) and new_rules != self._rules
+            situation_changed = new_situation is not None and new_situation != self._situation
+            if rules_changed or situation_changed:
+                if rules_changed:
+                    self._rules = new_rules
+                    messages.append("The SpreeAir rebooking rules changed during this call. From now on these apply: "
+                                    + " ".join(new_rules) + " Tell the caller only if it changes something for them.")
+                if situation_changed:
+                    self._situation = new_situation  # background only; nothing is said about it (see Scope)
+                self._log("knowledge_update", rules=self._rules, situation=self._situation)
+                try:
+                    await self.update_instructions(build_instructions(self._rules, self._situation))
+                except Exception:
+                    logger.exception("could not update the instructions")
+        if messages:
+            logger.info("live changes: %s", messages)
+            self._log("live_update", pnr=passenger_id, messages=messages)
+        return messages, failed
+
+    async def _tell_agent(self, messages: list[str], wait_s: float) -> bool:
+        """Let the agent tell the caller about changes at the next quiet moment: not while either is speaking or
+        while a tool runs. Returns False if no quiet moment came within wait_s (the updates are kept for later)."""
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + wait_s
+        while loop.time() < deadline:
+            try:
+                session = self.session
+            except RuntimeError:
+                return False
+            if session.agent_state == "listening" and session.user_state != "speaking":
+                session.generate_reply(instructions=(
+                    "Something changed in the SpreeAir system during this call. Tell the caller calmly, in one or two "
+                    "short sentences, only what affects them, then offer the next step. If you already told them, "
+                    "do not repeat it. Do not make anything up. The changes: " + " ".join(messages)))
+                return True
+            await asyncio.sleep(1)
+        return False
+
+    async def _watch(self) -> None:
+        """Background check during the call, so the agent hears about changes without being asked."""
+        interval, tick = LIVE_CHECK_INTERVAL_S, 0
+        while True:
+            await asyncio.sleep(interval)
+            tick += 1
+            try:
+                messages, failed = await self.check_live(include_rules=tick % 2 == 0)
+            except Exception:
+                logger.exception("live check failed")
+                continue
+            interval = LIVE_CHECK_INTERVAL_S * (2 if failed == 429 else 1)
+            self._pending_updates += messages
+            if self._pending_updates and await self._tell_agent(self._pending_updates, wait_s=interval - 1):
+                self._told()
+
+    async def on_enter(self) -> None:
+        if LIVE_CHECK_INTERVAL_S > 0 and self._watch_task is None:
+            self._watch_task = asyncio.create_task(self._watch())
+
+    async def on_exit(self) -> None:
+        self.stop_watching()
+
+    def stop_watching(self) -> None:
+        if self._watch_task:
+            self._watch_task.cancel()
+            self._watch_task = None
 
     def _log(self, kind: str, **data) -> None:
         if self.call_log:
@@ -617,6 +1004,20 @@ class Hotline(Agent):
         if changed or action != "rebook_passenger":  # a rebooking re-read with no change yet is not worth a log entry
             self._log("change", pnr=passenger_id, action=action, changed=changed, after=after)
         return {"checked": True, "after": after, "changed": changed}
+
+    def _repeat_of_failed(self, tool: str, *values: str) -> str | None:
+        """If the agent passes exactly what already failed, it probably missed the caller's correction. Tell it,
+        without counting an attempt or calling the API again."""
+        key = "|".join(_plain(v) for v in values)
+        if key in self._failed_inputs.get(tool, set()):
+            logger.info("%s -> same input as a failed try: %s", tool, key)
+            return as_text({"ok": False, "same_as_before": True, "reason": "You passed exactly what already failed. "
+                            "If the caller corrected or spelled it, pass their latest words (spelled letters as "
+                            "spelled). If they said the same again, ask them to spell it."})
+        return None
+
+    def _remember_failed(self, tool: str, *values: str) -> None:
+        self._failed_inputs.setdefault(tool, set()).add("|".join(_plain(v) for v in values))
 
     def _second_passenger(self, passenger_id: str | None = None) -> str | None:
         """Refusal text if a different passenger was already verified in this call: one caller, one booking."""
@@ -653,6 +1054,24 @@ class Hotline(Agent):
         return {"status": 200, "flights": flights}
 
     @function_tool()
+    async def check_for_updates(self, context: RunContext) -> str:
+        """Check whether anything changed during the call: the caller's booking, their current flight, the flights
+        you offered, or the rules. Call it before you ask whether there is anything else you can do, and whenever
+        the caller asks if anything has changed. Only works after the caller is verified."""
+        if not self._identified:
+            return as_text({"ok": False, "reason": "Verify the caller first."})
+        messages, failed = await self.check_live(include_rules=True)
+        messages = list(dict.fromkeys(self._pending_updates + messages))
+        self._told()
+        if messages:
+            return as_text({"changed": True, "updates": messages,
+                            "next": "Tell the caller calmly what changed for them and offer the next step."})
+        if failed:
+            return as_text({"changed": None, "reason": "Could not check right now. Do not tell the caller that "
+                            "nothing changed.", "status": failed})
+        return as_text({"changed": False, "note": "Nothing changed since you last checked."})
+
+    @function_tool()
     async def look_up_booking(self, context: RunContext, pnr: str) -> str:
         """Check a booking reference (P N R): the letter P and four digits. Only says whether the booking exists; it
         does not return the name or any details. After this, ask the caller for the last name on the booking and
@@ -667,6 +1086,9 @@ class Hotline(Agent):
         result = await self._passenger(passenger_id)
         logger.info("look_up_booking %r -> %s %s", pnr, passenger_id, result["status"])
         if result["status"] == 404:
+            if repeat := self._repeat_of_failed("look_up_booking", passenger_id):
+                return repeat
+            self._remember_failed("look_up_booking", passenger_id)
             return as_text({"found": False, "pnr": passenger_id,
                             "reason": "No booking with this reference. Ask the caller to repeat it digit by digit."})
         if result["status"] == 200:
@@ -675,7 +1097,7 @@ class Hotline(Agent):
                                 "note": "Already verified in this call.", "details": result["body"]})
             if self._name_attempts.get(passenger_id, 0) >= MAX_NAME_ATTEMPTS:
                 return as_text({"found": True, "pnr": passenger_id, "verified": False, "locked": True,
-                                "reason": "The last name for this booking could not be verified twice. Do not try "
+                                "reason": "The last name for this booking could not be verified three times. Do not try "
                                 "again; offer identify_without_pnr instead."})
             self._found.add(passenger_id)
             return as_text({"found": True, "pnr": passenger_id, "verified": False,
@@ -704,11 +1126,20 @@ class Hotline(Agent):
                             "try again; offer identify_without_pnr instead."})
         if passenger_id not in self._found:
             return as_text({"verified": False, "reason": "Call look_up_booking with this booking reference first."})
+        if repeat := self._repeat_of_failed("verify_last_name", passenger_id, last_name):
+            return repeat
         result = await self._passenger(passenger_id)
         if result["status"] != 200:
             return as_text({"verified": False, "reason": "The booking could not be read right now. Try again shortly."})
         b = result["body"]
+        if not last_name_matches(last_name, b.get("nachname", "")) and name_matches(last_name, b.get("vorname", "")):
+            # A mix-up, not a wrong answer: the caller gave their first name. This does not count as an attempt.
+            logger.info("verify_last_name %s -> caller gave the first name", passenger_id)
+            return as_text({"verified": False, "attempts_left": MAX_NAME_ATTEMPTS - attempts, "reason": "That is not "
+                            "the family name. Ask once more, specifically for the family name (surname), and say "
+                            "they can spell it. Do not say anything about the name they gave."})
         if not last_name_matches(last_name, b.get("nachname", "")):
+            self._remember_failed("verify_last_name", passenger_id, last_name)
             self._name_attempts[passenger_id] = attempts + 1
             left = MAX_NAME_ATTEMPTS - attempts - 1
             logger.info("verify_last_name %s %r -> no match (%d left)", passenger_id, last_name, left)
@@ -717,7 +1148,7 @@ class Hotline(Agent):
                                 "this booking. Ask once more, and suggest the caller spells it. Give no hint about the "
                                 "right name."})
             self._found.discard(passenger_id)
-            return as_text({"verified": False, "locked": True, "reason": "The last name did not match twice. Do not "
+            return as_text({"verified": False, "locked": True, "reason": "The last name did not match three times. Do not "
                             "reveal anything about this booking. Say you could not verify it and offer to find the "
                             "booking with identify_without_pnr (last name, first name and destination)."})
         self._found.discard(passenger_id)
@@ -746,26 +1177,37 @@ class Hotline(Agent):
         """
         if refusal := self._second_passenger():
             return refusal
+        if repeat := self._repeat_of_failed("identify_without_pnr", last_name, first_name, destination, home_town):
+            return repeat
         code = resolve_destination(destination)
         if code is None:
             return as_text({"identified": False, "reason": "That destination is not a SpreeAir destination from BER. "
                             "Ask the caller where they are flying to."})
 
-        matches, status = [], None
-        for spelling in name_spellings(last_name):
+        # The API needs the exact spelling. Try the name as heard, umlaut and sound-alike spellings (Meyer -> Mayr),
+        # and first and last name swapped, until one passenger matches. At most MAX_NAME_SEARCHES requests.
+        def spellings(last: str) -> list[str]:
+            base = name_spellings(last)
+            return list(dict.fromkeys(base + [v for b in base for v in sound_alike_spellings(b)]))
+
+        attempts_list = [(last_name, first_name, n) for n in spellings(last_name)]
+        attempts_list += [(first_name, last_name, n) for n in spellings(first_name)]  # names swapped
+        matches, status, result, searched = [], 200, None, set()
+        for said_last, said_first, spelling in attempts_list:
+            if len(searched) >= MAX_NAME_SEARCHES:
+                break
+            if _plain(spelling) in searched:
+                continue
+            searched.add(_plain(spelling))
             result = await self.api.get("/passagiere", {"nachname": spelling})
             status = result["status"]
             if status != 200:
                 break
             hits = result["body"].get("treffer", []) if isinstance(result["body"], dict) else []
-            matches = [
-                t for t in hits
-                if _plain(t.get("vorname", "")) == _plain(first_name)
-                and _plain(t.get("nachname", "")) == _plain(last_name)
-                and t.get("ziel") == code
-            ]
-            if hits:
-                break  # the last name exists in this spelling; other spellings would be other people
+            matches = [t for t in hits if t.get("ziel") == code and name_matches(said_first, t.get("vorname", ""))
+                       and name_matches(said_last, t.get("nachname", ""))]
+            if matches:
+                break
         if status != 200:
             logger.info("identify_without_pnr %s %s %s -> %s", first_name, last_name, code, status)
             return as_text({"identified": False, "reason": "The system could not be searched.", "response": result})
@@ -774,6 +1216,7 @@ class Hotline(Agent):
 
         logger.info("identify_without_pnr %s %s %s %s -> %d match(es)", first_name, last_name, code, home_town, len(matches))
         if not matches:
+            self._remember_failed("identify_without_pnr", last_name, first_name, destination, home_town)
             return as_text({"identified": False, "reason": "No booking matches this name and destination. Ask the "
                             "caller to spell their last name, and check first name and destination. Do not guess."})
         if len(matches) > 1:
@@ -810,11 +1253,13 @@ class Hotline(Agent):
             return as_text(result)
 
         flights = result["body"].get("fluege", [])
+        self._remember_flights(flights)
         own = {passenger["body"].get("ursprungsflug"), passenger["body"].get("aktuellerFlug")} - {None}
         options = sorted((f for f in flights if rebooking_problem(f, destination) is None and f.get("flugNr") not in own),
                          key=departure)
         for f in options:
             self._offered[f["id"]] = passenger_id
+            self._offered_numbers[f["id"]] = f.get("flugNr")
         logger.info("find_alternative_flights %s -> %d of %d possible", destination, len(options), len(flights))
         if not options:
             return json.dumps(
@@ -825,17 +1270,7 @@ class Hotline(Agent):
         return json.dumps(
             {
                 "destination": destination,
-                "flights": [
-                    {
-                        "flight_id": f["id"],
-                        "flight_number": f.get("flugNr"),
-                        "date": f.get("datum"),
-                        "departure": f.get("abflug"),
-                        "status": {"OK": "on time", "DLY": "delayed"}.get(f.get("stat"), f.get("stat")),
-                        "seats": "nearly full" if (f.get("freiePlaetze") or 0) <= 3 else "seats available",
-                    }
-                    for f in options
-                ],
+                "flights": [option_view(f) for f in options],
                 "possible_today": any(f.get("datum") == today for f in options),
             }
         )
@@ -857,9 +1292,8 @@ class Hotline(Agent):
             logger.info("rebook_passenger %s %s -> refused, flight not offered in this call", passenger_id, flight_id)
             return as_text({"rebooked": False, "reason": f"{flight_id} was not returned by find_alternative_flights "
                             "for this passenger in this call. Only use flight_id values from that result."})
-        # Fresh read, not the cached copy: the current flight may have changed since the lookup.
-        self._passengers.pop(passenger_id, None)
-        passenger = await self._passenger(passenger_id)
+        # Fresh reads, not the cached copies: the booking and the flight may have changed since the caller chose.
+        passenger, booking_changes = await self._fresh_passenger(passenger_id)
         if passenger["status"] != 200:
             logger.info("rebook_passenger %s %s -> passenger lookup %s", passenger_id, flight_id, passenger["status"])
             return as_text({"rebooked": False, "reason": "Passenger not found.", "response": passenger})
@@ -877,16 +1311,46 @@ class Hotline(Agent):
             return as_text({"rebooked": True, "already_on_this_flight": True, "verified_in_system": True,
                             "new_flight": flight_number, "note": "The passenger is already booked on this flight. "
                             "Tell the caller; nothing new was booked."})
+        # The booking was changed outside this call (for example by a colleague): do not book on old information.
+        if booking_changes:
+            self._told()
+            logger.info("rebook_passenger %s %s -> not sent, booking changed: %s", passenger_id, flight_id, booking_changes)
+            return as_text({"rebooked": False, "booking_changed": describe_passenger_change(booking_changes),
+                            "now": {k: record.get(k) for k in WATCHED_FIELDS},
+                            "next": "Nothing was booked. The booking was changed outside this call since you last "
+                                    "checked. Tell the caller briefly what changed, then ask whether they still want "
+                                    "to change their flight. If yes, call find_alternative_flights again first."})
         if record.get("ursprungsflug") in target:
             logger.info("rebook_passenger %s %s -> refused, original flight", passenger_id, flight_id)
             return as_text({"rebooked": False, "reason": "This is the passenger's original flight, which is why they "
                             "are calling. It cannot be the replacement."})
 
         # The strike rules, checked against the flight as it is right now (status, seats, departure, destination).
+        offered_before = self._flights_seen.get(flight_number)
+        now_seen = flight_snapshot(flight["body"])
+        self._flights_seen[flight_number] = now_seen
         problem = rebooking_problem(flight["body"], record.get("ziel"))
         if problem:
             logger.info("rebook_passenger %s %s -> refused: %s", passenger_id, flight_id, problem)
-            return as_text({"rebooked": False, "reason": problem})
+            self._offered.pop(flight_id, None)
+            return as_text({"rebooked": False, "reason": problem,
+                            "next": "Nothing was booked. This flight changed since you offered it. Tell the caller "
+                                    "calmly that it is no longer possible and why, then call find_alternative_flights "
+                                    "again and offer the current options."})
+
+        # The flight changed since the caller chose it (delayed, new departure time, back on time). Ask again first.
+        change = describe_flight_change(flight_number, offered_before, now_seen, flight["body"].get("verspaetungMin")) \
+            if offered_before else None
+        change = change or self._untold_flights.pop(flight_number, None)  # found by the live check, not yet told
+        if change:
+            logger.info("rebook_passenger %s %s -> not sent, flight changed: %s", passenger_id, flight_id, change)
+            return as_text({"rebooked": False, "flight_changed": change,
+                            "now": {"date": flight["body"].get("datum"), "departure": flight["body"].get("abflug"),
+                                    "status": {"OK": "on time", "DLY": "delayed"}.get(flight["body"].get("stat")),
+                                    "delay_minutes": flight["body"].get("verspaetungMin")},
+                            "next": "Nothing was booked yet. Tell the caller what changed and ask whether they still "
+                                    "want this flight. If they say yes, call rebook_passenger again with the same "
+                                    "flight_id. If not, offer the other options."})
 
         # Never send the same rebooking twice in a call. If it was sent before, only check the record again.
         before = dict(record)
@@ -895,6 +1359,7 @@ class Hotline(Agent):
             result = {"status": None, "body": {"note": "already sent earlier in this call; not sent again"}}
         else:
             self._rebook_sent.add((passenger_id, flight_id))
+            self._sent_flights.add(flight_number)
             result = await self.api.post("/umbuchung", {"passagierId": passenger_id, "flugId": flight_id})
         body = result["body"] if isinstance(result["body"], dict) else {}
         logger.info("rebook_passenger %s %s -> %s %s", passenger_id, flight_id, result["status"], body.get("status"))
@@ -902,7 +1367,31 @@ class Hotline(Agent):
         accepted = (result["status"] == 200 and body.get("status") == "OK") or result["status"] in (202, None) \
             or body.get("fehler") == "BEREITS_GEBUCHT"
         if not accepted:
-            return as_text({"rebooked": False, "reason": "The SpreeAir system refused the rebooking.", "response": result})
+            # Race: the flight may have been cancelled or filled between our check and the booking. Look again.
+            check, _ = await self._fresh_passenger(passenger_id)
+            now_record = check["body"] if check["status"] == 200 else record
+            if now_record.get("aktuellerFlug") in target:  # the error answer was wrong: the booking did go through
+                self._log("change", pnr=passenger_id, action="rebook_passenger",
+                          changed={"aktuellerFlug": [record.get("aktuellerFlug"), now_record.get("aktuellerFlug")]},
+                          after=now_record)
+                return as_text({"rebooked": True, "verified_in_system": True, "new_flight": flight_number,
+                                "note": "The system answered with an error, but the booking shows the new flight."})
+            now = await self._situation_now(passenger_id, now_record, flight_number)
+            logger.info("rebook_passenger %s %s -> refused %s, flight now: %s", passenger_id, flight_id,
+                        result["status"], now.get("chosen_problem"))
+            self._offered.pop(flight_id, None)
+            return as_text({
+                "rebooked": False,
+                "reason": ("The flight became unavailable at the moment of booking: " + now["chosen_problem"])
+                          if now.get("chosen_problem") else "The SpreeAir system refused the rebooking.",
+                "system_answer": body.get("text") or body.get("fehler") or result["status"],
+                "current_options": now.get("options"),
+                "possible_today": now.get("possible_today"),
+                "next": "Nothing was booked. Tell the caller calmly and briefly what happened. If current_options "
+                        "has flights, offer them right away (they were just checked and can be booked with "
+                        "rebook_passenger). If it is empty, offer what is allowed instead (hotel if nothing is possible "
+                        "today, rail voucher for German destinations).",
+            })
 
         # Confirm from the passenger record, not from the answer. A 202 PENDING may take a moment to show up.
         waits = PENDING_CHECKS_S if result["status"] != 200 else (0.0,)
@@ -912,6 +1401,16 @@ class Hotline(Agent):
                 await asyncio.sleep(wait if i == 0 else wait - waits[i - 1])
             verification = await self._verify_write(passenger_id, before, "rebook_passenger")
             if verification["checked"] and verification["after"].get("aktuellerFlug") in target:
+                # Right after booking: is the new flight still flying? (it may be cancelled in the same moment)
+                now = await self._situation_now(passenger_id, verification["after"], flight_number)
+                if now.get("read") and now.get("chosen") and now["chosen"].get("stat") == "CNL":
+                    logger.warning("rebook_passenger %s %s -> booked, but the flight was cancelled right after",
+                                   passenger_id, flight_id)
+                    return as_text({"rebooked": True, "verified_in_system": True, "new_flight": flight_number,
+                                    "but": "This flight was cancelled right after the booking.",
+                                    "current_options": now.get("options"), "possible_today": now.get("possible_today"),
+                                    "next": "Tell the caller honestly that the flight was cancelled just now, and "
+                                            "offer the current options right away."})
                 return as_text({"rebooked": True, "verified_in_system": True, "new_flight": flight_number,
                                 "response": result, "verification": verification})
 
@@ -919,6 +1418,19 @@ class Hotline(Agent):
             # Confirmed by the API, but the record could not be re-read (for example rate limited).
             return as_text({"rebooked": True, "verified_in_system": False, "new_flight": flight_number,
                             "response": result, "verification": verification})
+        if verification.get("checked"):
+            now = await self._situation_now(passenger_id, verification["after"], flight_number)
+            chosen = now.get("chosen")
+            if now.get("read") and (chosen is None or chosen.get("stat") == "CNL" or
+                                    (departure(chosen) or datetime.max.replace(tzinfo=BERLIN)) < datetime.now(BERLIN)):
+                logger.warning("rebook_passenger %s %s -> not booked, flight gone during the attempt", passenger_id,
+                               flight_id)
+                self._offered.pop(flight_id, None)
+                return as_text({"rebooked": False, "reason": "The flight was cancelled or is no longer available, "
+                                "while the booking was being processed: " + (now.get("chosen_problem") or ""),
+                                "current_options": now.get("options"), "possible_today": now.get("possible_today"),
+                                "next": "Nothing was booked on that flight. Tell the caller calmly, then offer the "
+                                        "current options right away."})
         logger.error("rebook_passenger %s %s -> NOT reflected in passenger record (%s)", passenger_id, flight_id,
                      result["status"])
         return as_text({"rebooked": False, "pending": result["status"] in (202, None), "reason": "The rebooking is not "
@@ -939,15 +1451,20 @@ class Hotline(Agent):
             return refusal
         if passenger_id in self._hotel_booked:
             return as_text({"booked": False, "reason": "A hotel is already booked for this passenger."})
-        passenger = await self._passenger(passenger_id)
+        passenger, booking_changes = await self._fresh_passenger(passenger_id)
         if passenger["status"] != 200:
             logger.info("book_hotel %s -> passenger lookup %s", passenger_id, passenger["status"])
             return as_text({"booked": False, "reason": "Passenger not found.", "response": passenger})
+        if booking_changes:
+            self._told()
+            return as_text({"booked": False, "booking_changed": describe_passenger_change(booking_changes),
+                            "next": "Nothing was booked. The booking was changed outside this call. Tell the caller "
+                                    "what changed and check with them whether a hotel is still needed."})
 
         if passenger["body"].get("status") == "HOTEL":
             return as_text({"booked": False, "reason": "The SpreeAir system already shows a hotel for this passenger. "
                             "At most one hotel per passenger."})
-        today = await self._flights_today(passenger["body"].get("ziel", ""))
+        today = await self._flights_today(passenger["body"].get("ziel", ""))  # live, so a newly added flight counts
         if today["flights"] is None:
             logger.info("book_hotel %s -> flight lookup %s", passenger_id, today["status"])
             return as_text({"booked": False, "reason": "Flights could not be checked.", "response": today["response"]})
@@ -984,10 +1501,15 @@ class Hotline(Agent):
         passenger_id = normalize_pnr(passenger_id)
         if refusal := self._not_identified(passenger_id):
             return refusal
-        passenger = await self._passenger(passenger_id)
+        passenger, booking_changes = await self._fresh_passenger(passenger_id)
         if passenger["status"] != 200:
             logger.info("issue_rail_voucher %s -> passenger lookup %s", passenger_id, passenger["status"])
             return as_text({"issued": False, "reason": "Passenger not found.", "response": passenger})
+        if booking_changes:
+            self._told()
+            return as_text({"issued": False, "booking_changed": describe_passenger_change(booking_changes),
+                            "next": "Nothing was issued. The booking was changed outside this call. Tell the caller "
+                                    "what changed and check with them whether they still want a rail voucher."})
         destination = passenger["body"].get("ziel")
         if destination not in GERMAN_DESTINATIONS:
             logger.info("issue_rail_voucher %s -> refused, destination %s", passenger_id, destination)
@@ -1023,7 +1545,16 @@ class Hotline(Agent):
             summary: What the problem is, which options were checked or offered, and what the caller declined
         """
         passenger_id = normalize_pnr(passenger_id)
-        if refusal := self._not_identified(passenger_id):
+        # A caller whose booking exists but who could not be verified may still get a callback: a colleague checks
+        # who they are. Nothing about the booking is told to the caller.
+        unverified = passenger_id not in self._identified and (
+            passenger_id in self._found or self._name_attempts.get(passenger_id, 0) > 0)
+        if unverified:
+            if refusal := self._second_passenger(passenger_id):
+                return refusal
+            summary = "IDENTITY NOT VERIFIED: the caller gave this booking reference but could not confirm the " \
+                      "name on it. Please verify who they are before discussing the booking.\n\n" + summary.strip()
+        elif refusal := self._not_identified(passenger_id):
             return refusal
         if len(summary.strip()) < 20:
             return as_text({"created": False, "reason": "Summary too short, it needs at least 20 characters."})
@@ -1037,6 +1568,9 @@ class Hotline(Agent):
         if not ok:
             return as_text({"created": False, "reason": "The SpreeAir system did not confirm the callback.", "response": result})
         verification = await self._verify_write(passenger_id, before, "request_callback")
+        if unverified:
+            return as_text({"created": True, "identity_verified": False, "note": "Tell the caller a colleague will "
+                            "call them back. Do not say anything about the booking."})
         return as_text({"created": True, "response": result, "verification": verification})
 
 
@@ -1048,7 +1582,14 @@ async def entrypoint(ctx: agents.JobContext) -> None:
     api = SpreeAir()
     ctx.add_shutdown_callback(api.close)
 
-    rules, situation = await load_knowledge(api)
+    # Rules and situation load in parallel, so the greeting does not wait for the SpreeAir API. Usually they are
+    # there within a moment; if not, the agent starts without them and gets them as soon as they arrive.
+    knowledge = asyncio.create_task(load_knowledge(api))
+    try:
+        rules, situation = await asyncio.wait_for(asyncio.shield(knowledge), KNOWLEDGE_WAIT_S)
+    except asyncio.TimeoutError:
+        rules = ["The current rules are still loading. Do not state any rules yet; the tools check them."]
+        situation = []
     instructions = build_instructions(rules, situation)
     call_log = CallLog(ctx.room.name)
     call_log.write("start", rules=rules, situation=situation)
@@ -1071,16 +1612,51 @@ async def entrypoint(ctx: agents.JobContext) -> None:
         ),
     )
     call_log.attach(session)
+    hotline = Hotline(api, instructions, call_log, rules=rules, situation=situation)
+
+    async def _stop_watching() -> None:
+        hotline.stop_watching()
+
+    ctx.add_shutdown_callback(_stop_watching)
     await session.start(
         room=ctx.room,
-        agent=Hotline(api, instructions, call_log),
+        agent=hotline,
         room_options=room_io.RoomOptions(),
     )
-    await session.generate_reply(
-        instructions="Greet the caller briefly and calmly in English as the SpreeAir rebooking hotline. Then say in "
-        "one short German sentence that they can also speak German with you, for example 'Sie können auch gerne "
-        "Deutsch mit mir sprechen.' Then ask in English how you can help."
-    )
+    await greet(ctx, session)
+
+    if not knowledge.done() or rules != (await knowledge)[0]:
+        rules, situation = await knowledge
+        hotline._rules, hotline._situation = list(rules), list(situation)
+        call_log.write("knowledge_update", rules=rules, situation=situation)
+        await hotline.update_instructions(build_instructions(rules, situation))
+
+
+async def greet(ctx: agents.JobContext, session: AgentSession) -> None:
+    """Say hello first, as soon as the caller can hear it, so the line is never silent."""
+    # Wait until the caller is in the room and receives the agent's audio, so the first words are not lost.
+    await ctx.wait_for_participant()
+
+    async def caller_hears_agent() -> None:
+        while True:  # the agent's audio track is published by session.start, possibly a moment later
+            for pub in ctx.room.local_participant.track_publications.values():
+                if pub.kind == rtc.TrackKind.KIND_AUDIO:
+                    await pub.wait_for_subscription()
+                    return
+            await asyncio.sleep(0.05)
+
+    try:
+        await asyncio.wait_for(caller_hears_agent(), GREETING_WAIT_S)
+    except asyncio.TimeoutError:
+        logger.info("caller has not subscribed to the agent audio yet; greeting anyway")
+    try:
+        session.llm.protect_next_say = True  # the greeting is not cut off by "hello" or noise from the caller
+        session.say(GREETING, allow_interruptions=False)
+    except Exception:
+        logger.exception("fixed greeting failed; letting the model greet")
+        session.llm.protect_next_say = False
+        session.generate_reply(instructions="Greet the caller as the SpreeAir rebooking hotline in English, say in one "
+                               "German sentence that they can also speak German, and ask how you can help.")
 
 
 if __name__ == "__main__":
