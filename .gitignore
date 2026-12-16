@@ -1,5 +1,19 @@
+# Python
 .venv/
 __pycache__/
-logs/
+*.py[cod]
+
+# Keys and local settings: only the template is committed
 .env
-.env.local
+.env.*
+!.env.example
+
+# Call logs and transcripts (contain caller data)
+logs/
+*.log
+
+# Editor, OS, local Claude settings
+.DS_Store
+.idea/
+.vscode/
+.claude/settings.local.json
