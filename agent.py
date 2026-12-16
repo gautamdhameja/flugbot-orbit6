@@ -1483,6 +1483,8 @@ class Hotline(Agent):
         does not return the name or any details. After this, ask the caller for the last name on the booking and
         call verify_last_name.
 
+        Before calling this tool, tell the caller in one short sentence what you are doing, in their language, for example "I'll look up your booking." Never say it is done before the result confirms it.
+
         Args:
             pnr: The booking reference exactly as the caller said it
         """
@@ -1516,6 +1518,8 @@ class Hotline(Agent):
     async def verify_last_name(self, context: RunContext, pnr: str, last_name: str) -> str:
         """Second identity check after look_up_booking: compare the last name the caller gives with the booking.
         Only after this reports verified may you use the booking or say any detail from it.
+
+        Before calling this tool, tell the caller in one short sentence what you are doing, in their language, for example "Let me check that." Never say it is done before the result confirms it.
 
         Args:
             pnr: The booking reference that look_up_booking found
@@ -1579,6 +1583,8 @@ class Hotline(Agent):
     ) -> str:
         """Identify a caller who does not know their booking reference, by last name, first name and destination.
         A booking only counts if all of them match exactly one passenger in the SpreeAir system.
+
+        Before calling this tool, tell the caller in one short sentence what you are doing, in their language, for example "I'll look for your booking with those details." Never say it is done before the result confirms it.
 
         Args:
             last_name: The caller's last name
@@ -1651,6 +1657,8 @@ class Hotline(Agent):
     async def find_alternative_flights(self, context: RunContext, passenger_id: str) -> str:
         """Find replacement flights from BER to the passenger's booked destination that they can be rebooked onto
         for free: not cancelled, with free seats, today or tomorrow, not yet departed. Sorted by departure.
+
+        Before calling this tool, tell the caller in one short sentence what you are doing, in their language, for example "I'll check which flights I can offer you." Never say it is done before the result confirms it.
 
         Args:
             passenger_id: The passenger's booking reference (P N R) from look_up_booking: P and four digits
@@ -1825,6 +1833,8 @@ class Hotline(Agent):
         """Rebook a passenger onto a replacement flight. Only call this once the caller has clearly chosen this
         flight. The flight_id comes from find_alternative_flights.
 
+        Before calling this tool, tell the caller in one short sentence what you are doing, in their language, for example "I'm booking that flight for you now." Never say it is done before the result confirms it.
+
         Args:
             passenger_id: The passenger's booking reference (P N R) from look_up_booking: P and four digits
             flight_id: The flight_id of the chosen flight, exactly as find_alternative_flights returned it
@@ -1992,6 +2002,8 @@ class Hotline(Agent):
         """Book a hotel night for a stranded passenger. Only allowed if no replacement flight to the destination is
         possible today. At most one hotel per passenger.
 
+        Before calling this tool, tell the caller in one short sentence what you are doing, in their language, for example "I'm booking the hotel for you now." Never say it is done before the result confirms it.
+
         Args:
             passenger_id: The passenger's booking reference (P N R) from look_up_booking: P and four digits
         """
@@ -2051,6 +2063,8 @@ class Hotline(Agent):
     async def issue_rail_voucher(self, context: RunContext, passenger_id: str) -> str:
         """Issue a rail voucher to the passenger's destination. Only for destinations within Germany.
 
+        Before calling this tool, tell the caller in one short sentence what you are doing, in their language, for example "I'm issuing the rail voucher now." Never say it is done before the result confirms it.
+
         Args:
             passenger_id: The passenger's booking reference (P N R) from look_up_booking: P and four digits
         """
@@ -2094,6 +2108,8 @@ class Hotline(Agent):
         """Give a GOLD frequent flyer access to the airport lounge while they wait. Only for GOLD customers, and only
         while the current SpreeAir rules offer it. Offer it to GOLD customers who have to wait for their flight.
 
+        Before calling this tool, tell the caller in one short sentence what you are doing, in their language, for example "I'm arranging your lounge access now." Never say it is done before the result confirms it.
+
         Args:
             passenger_id: The passenger's booking reference (P N R) from look_up_booking: P and four digits
         """
@@ -2130,6 +2146,8 @@ class Hotline(Agent):
         """Request a callback from a SpreeAir staff member. LAST RESORT ONLY: use it only when the options the tools
         allow have been checked and don't solve the problem, the request is something no tool can handle, or the tools
         keep failing. There is no direct transfer.
+
+        Before calling this tool, tell the caller in one short sentence what you are doing, in their language, for example "I'm arranging the callback now." Never say it is done before the result confirms it.
 
         Args:
             passenger_id: The passenger's booking reference (P N R) from look_up_booking: P and four digits
