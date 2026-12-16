@@ -28,10 +28,14 @@ class CallLog:
         FOLDER.mkdir(parents=True, exist_ok=True)
         self.path = FOLDER / f"{datetime.now(BERLIN):%Y%m%d-%H%M%S}-{re.sub(r'[^A-Za-z0-9_-]', '', room)}.jsonl"
         self.entries: list[dict] = []
+        self._written = False
 
     def write(self, kind: str, **data) -> None:
         entry = {"time": datetime.now(BERLIN).isoformat(timespec="seconds"), "kind": kind, **data}
         self.entries.append(entry)
+        if self._written and not self.path.exists():
+            return  # the history was cleared: don't bring back a stub of this call from late events
+        self._written = True
         with self.path.open("a", encoding="utf-8") as f:
             f.write(json.dumps(entry, ensure_ascii=False) + "\n")
 
@@ -71,7 +75,7 @@ def _tool_outcome(result: str) -> str:
     if "flights" in data:
         flights = data["flights"]
         return f"{len(flights)} flight(s) offered: " + ", ".join(
-            f"{f.get('flight_number')} {f.get('date')} {f.get('departure')}" for f in flights[:4]
+            f"{f.get('flight_number')} {f.get('date')} {f.get('departure')}" for f in flights[:4] if isinstance(f, dict)
         )
     return "done"
 

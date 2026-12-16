@@ -43,6 +43,7 @@ class LoudnessLeveller:
         self._peak_limit = peak_limit
         self._power: float | None = None  # running mean square of speech
         self._gain: float | None = None
+        self._applied = 1.0  # gain at the end of the last frame: the next frame ramps from here, so there are no clicks
         self._new_turn = True
 
     def new_turn(self) -> None:
@@ -79,10 +80,16 @@ class LoudnessLeveller:
             gain = min(self._gain, 1.0)  # never boost silence or background noise
         else:
             gain = self._gain
-        out = samples * gain
-        peak = float(np.max(np.abs(out)))
-        if peak > self._peak_limit:
-            out *= self._peak_limit / peak
+        peak_in = float(np.max(np.abs(samples)))
+        if peak_in * gain > self._peak_limit:
+            gain = self._peak_limit / peak_in
+        # Ramp smoothly from the previous frame's gain to this one across the frame: a sudden step at the frame edge
+        # is heard as a click or crackle.
+        # The ramp never starts above what this frame's peak allows, so a loud start after a quiet part can't clip.
+        start = min(self._applied, self._peak_limit / peak_in) if peak_in > 0 else self._applied
+        ramp = np.linspace(start, gain, samples.size // frame.num_channels, dtype=np.float32)
+        out = samples * np.repeat(ramp, frame.num_channels)
+        self._applied = gain
 
         data = np.clip(out * 32768.0, -32768, 32767).astype(np.int16)
         return rtc.AudioFrame(
