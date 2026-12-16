@@ -7,8 +7,10 @@ the call and earlier calls of the same passenger. Started by start.sh.
     /api/calls             all calls, newest first (from logs/calls/)
     /api/call?room=...     one call with passenger details, by room name or ?file=
     /api/passenger/{pnr}   the passenger read live from the SpreeAir API (cached, the API is rate limited)
+    /transcript/{file}     the full transcript of one call, as a readable page (linked from hand-off notes)
 """
 
+import html
 import os
 import secrets
 import time
@@ -59,14 +61,18 @@ def _passenger_view(pnr: str, file: str, entries: list[dict], every_call: list[d
     for other in every_call:
         if other["file"] != file and pnr in other["pnrs"] and (other["started"] or "") < (entries[0]["time"] if entries else ""):
             other_entries = call_log.read(other["file"])
-            earlier.append({**other, "summary": call_log.summarize(other_entries, pnr, other["file"], 600)})
+            note = call_log.handoff_note(other_entries, pnr)
+            earlier.append({**other, "summary": note["text"] if note else call_log.summarize(other_entries, pnr, other["file"], 600),
+                            "transcript_url": f"/transcript/{other['file']}"})
     return {
         "pnr": pnr,
         "at_start": first,
         "latest": latest,
         "latest_time": latest_entry["time"] if latest_entry else None,
         "changes": changes,
-        "handoff": call_log.summarize(entries, pnr, file),
+        "handoff": (note := call_log.handoff_note(entries, pnr)) and note["text"] or call_log.summarize(entries, pnr, file),
+        "handoff_by_model": bool(note),
+        "transcript_url": f"/transcript/{file}",
         "earlier_calls": earlier,
     }
 
@@ -107,6 +113,32 @@ async def call(request: web.Request) -> web.Response:
     })
 
 
+async def transcript(request: web.Request) -> web.Response:
+    """The full transcript of one call, readable for a colleague who follows the link in a hand-off note."""
+    file = request.match_info["file"]
+    if "/" in file or ".." in file or not file.endswith(".jsonl"):
+        raise web.HTTPNotFound()
+    try:
+        entries = call_log.read(file)
+    except FileNotFoundError:
+        raise web.HTTPNotFound(text="This call log no longer exists (the call history may have been cleared).")
+    rows = []
+    for e in entries:
+        if e["kind"] == "said":
+            who = "Caller" if e.get("role") == "user" else "Agent"
+            rows.append(f'<p class="{who.lower()}"><time>{html.escape(e["time"][11:19])}</time> <b>{who}:</b> '
+                        f'{html.escape(e.get("text") or "")}</p>')
+        elif e["kind"] == "handoff":
+            rows.append(f'<pre class="note"><b>Hand-off note</b>\n{html.escape(e.get("text") or "")}</pre>')
+    page = f"""<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><title>Transcript {html.escape(file)}</title>
+<style>body{{font:16px/1.5 system-ui,sans-serif;max-width:46rem;margin:2rem auto;padding:0 1rem;color:#18222d}}
+p{{margin:.4rem 0;padding:.4rem .7rem;border-left:3px solid #c9d3dd}} p.agent{{border-color:#1d4e89;background:#e7eef7}}
+time{{color:#5b6b7a;font-variant-numeric:tabular-nums}} pre.note{{white-space:pre-wrap;background:#fdf3d0;padding:.7rem;
+border-radius:8px}}</style></head><body><h1>Call transcript</h1><p style="border:0;padding:0;color:#5b6b7a">
+{html.escape(file)}</p>{''.join(rows) or '<p>No conversation was logged.</p>'}</body></html>"""
+    return web.Response(text=page, content_type="text/html")
+
+
 async def passenger(request: web.Request) -> web.Response:
     pnr = request.match_info["pnr"].upper()
     cached = _live_cache.get(pnr)
@@ -140,6 +172,7 @@ app.router.add_get("/token", token)
 app.router.add_get("/api/calls", calls)
 app.router.add_get("/api/call", call)
 app.router.add_get("/api/passenger/{pnr}", passenger)
+app.router.add_get("/transcript/{file}", transcript)
 app.router.add_post("/api/calls/clear", clear_calls)
 
 if __name__ == "__main__":

@@ -341,7 +341,11 @@ function renderPassengers(data) {
 
     const ho = el("details", "card");
     ho.dataset.key = `handoff-${p.pnr}`;
-    ho.append(el("summary", null, "Hand-off summary for a colleague"), el("pre", null, p.handoff));
+    const link = el("a", null, "Open the full transcript");
+    link.href = p.transcript_url; link.target = "_blank"; link.rel = "noopener";
+    ho.append(el("summary", null, "Hand-off summary for a colleague"), el("pre", null, p.handoff),
+              el("p", "muted", p.handoff_by_model ? "Written by the agent at the end of the call." :
+                 "Facts so far. The agent writes a short summary when the call ends."), link);
     box.append(ho);
   }
 }

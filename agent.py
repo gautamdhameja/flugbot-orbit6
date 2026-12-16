@@ -69,6 +69,50 @@ GREETING_WAIT_S = 3.0
 RESERVED_SEATS_CHECK = 2
 # How long rebook_passenger waits for the transcript of the caller's yes, which can arrive just after the tool call.
 CONFIRM_WAIT_S = 2.0
+# The call hangs up by itself this long after the caller is done (said thanks/goodbye, agent said goodbye).
+# Anything else the caller says in that time cancels it. 0 turns automatic hang-up off.
+HANGUP_AFTER_S = float(os.getenv("HANGUP_AFTER_S", "15"))
+# Most the model may take to write the hand-off note at the end of the call.
+HANDOFF_TIMEOUT_S = 10.0
+# Deepslate experiments (server side, no stability guarantees; see .env.example):
+# - tool-keepalive: short status lines while a tool runs ("I'm checking your flight now").
+# - speculative-inference: these tools may start while the caller is still pausing mid-sentence. Only tools that
+#   read and change nothing in this call: look_up_booking (arguments come from the sentence still being spoken,
+#   and a wrong guess counts as a failed try) and check_for_updates (marks changes as told, so a discarded
+#   result would swallow a change) stay off.
+# - async-tools: off by default. It applies to every tool, booking ones included; see the prompt rule below.
+SAFE_SPECULATIVE_TOOLS = {"find_alternative_flights"}
+TOOL_KEEPALIVE = os.getenv("DEEPSLATE_TOOL_KEEPALIVE", "1") == "1"
+SPECULATIVE_TOOLS = [t.strip() for t in os.getenv("DEEPSLATE_SPECULATIVE_TOOLS", "find_alternative_flights").split(",")
+                     if t.strip() in SAFE_SPECULATIVE_TOOLS]
+ASYNC_TOOLS = os.getenv("DEEPSLATE_ASYNC_TOOLS", "0") == "1"
+
+
+def deepslate_experiments() -> dict:
+    experiments: dict = {}
+    if TOOL_KEEPALIVE:
+        experiments["tool-keepalive:1"] = True
+    if SPECULATIVE_TOOLS:
+        experiments["speculative-inference:1"] = {"tools": SPECULATIVE_TOOLS}
+    if ASYNC_TOOLS:
+        experiments["async-tools:1"] = {"after_ms": 2000, "deadline_ms": 30000}
+    return experiments
+HANDOFF_PROMPT = """Write a short hand-off note about this call for a SpreeAir colleague. English, plain text, at most \
+6 short lines, no greeting, no transcript, no quotes. Use exactly these three headings, each followed by short items:
+Caller asked for: each specific thing the caller wanted or asked about, including questions you could not answer.
+Done: what was actually done in the SpreeAir system, with flight numbers, voucher, hotel or callback numbers exactly \
+as the tools returned them. "Nothing" if nothing was done.
+Open: what is still unresolved or what the colleague should do. "Nothing" if all is settled.
+Leave out identity checks, small talk and anything the caller did not ask for. Only state facts from this call.
+Facts from the system, for reference:
+{facts}"""
+FAREWELL_WORDS = {
+    "danke", "dankeschön", "vielen", "dank", "tschüss", "tschüs", "ciao", "auf", "wiederhören", "wiedersehen",
+    "schönen", "abend", "tag", "noch", "einen", "gute", "nacht", "ok", "okay", "alles", "klar", "super", "prima",
+    "passt", "gut", "nein", "das", "war's", "wars", "es", "ja", "perfekt", "bye", "goodbye", "thanks", "thank", "you",
+    "very", "much", "that's", "all", "it", "great", "perfect", "fine", "cheers", "have", "a", "nice", "good", "day",
+    "evening", "night", "no", "nothing", "else", "i'm", "im", "set", "sorted", "bis", "dann", "mhm", "ähm", "äh",
+}
 # Failed last-name checks allowed per booking reference before it is locked for the rest of the call.
 MAX_NAME_ATTEMPTS = 3
 # Flight statuses a passenger may be rebooked onto: on time and delayed. Cancelled (CNL) and anything unknown are not.
@@ -155,6 +199,11 @@ you propose it, and never book on silence, filler or "hmm".
 say so plainly, and ask once more whether they want the declined flight after all; offer what the rules still \
 allow (a rail voucher, or a callback as a last resort). Never book without a yes.
 - If the caller hangs up before saying yes, nothing is booked. That is fine.
+- A booking, hotel, voucher, lounge access or callback is done only when its tool result says so (for example \
+"rebooked": true). If a tool answer only says it is still running, tell the caller you are still working on it, \
+never that it is done, and wait for the real result.
+- When the caller is done (thanks, goodbye, "that's all"), say a short goodbye and then call end_call. Do not \
+call it while anything is still open or while you are waiting for an answer.
 - If no replacement flight is possible today (possible_today is false), offer a flight tomorrow and a hotel night \
 as well, and book it with book_hotel if the caller wants it. Tell them the name of the hotel.
 - The live rules can change what is allowed (see Knowledge), and the tools enforce them. If a tool says something \
@@ -853,6 +902,14 @@ NO_WORDS = re.compile(r"\b(nein|nee|nö|no|nope|nicht|kein|keine|lieber nicht|do
                       re.IGNORECASE)
 
 
+def is_farewell(text: str) -> bool:
+    """Is this only thanks, goodbye or "that's all"? ("Danke, tschüss!", "No, that's all, thank you.")"""
+    words = [w for w in re.split(r"[\s,.!?;:]+", (text or "").lower()) if w]
+    return bool(words) and len(words) <= 10 and all(w in FAREWELL_WORDS for w in words) and \
+        any(w in ("danke", "dankeschön", "tschüss", "tschüs", "ciao", "wiederhören", "bye", "goodbye", "thanks",
+                  "thank", "cheers", "war's", "wars", "all", "nothing", "set", "sorted") for w in words)
+
+
 def is_refusal(text: str) -> bool:
     """Does the caller's answer contain a no? ("Nein, lieber den späteren", "No, not that one")"""
     return bool(NO_WORDS.search(text or ""))
@@ -1050,6 +1107,9 @@ class Hotline(Agent):
         self._caller_event = asyncio.Event()
         self._proposed: dict[str, tuple[str, int]] = {}  # passenger_id -> (flight_id, caller turns when proposed)
         self._declined: dict[str, set[str]] = {}  # passenger_id -> flight_ids the caller said no to
+        self._hangup_task: asyncio.Task | None = None
+        self.on_hangup = None  # set by the entrypoint: async callable that ends the call for everyone
+        self._finished = False
         self._leveller = LoudnessLeveller(target_dbfs=AGENT_VOLUME_DBFS)
 
     async def realtime_audio_output_node(self, audio, model_settings):
@@ -1638,6 +1698,76 @@ class Hotline(Agent):
         self._caller_turns += 1
         self._caller_last = text
         self._caller_event.set()
+        if is_farewell(text):
+            self.schedule_hangup("caller said goodbye")
+        elif self._hangup_task:
+            logger.info("automatic hang-up cancelled: the caller said more")
+            self._log("hangup_cancelled", text=text)
+            self._hangup_task.cancel()
+            self._hangup_task = None
+
+    def schedule_hangup(self, why: str) -> None:
+        """Hang up HANGUP_AFTER_S from now, unless the caller says something else first."""
+        if HANGUP_AFTER_S <= 0 or self.on_hangup is None or self._finished:
+            return
+        if self._hangup_task:
+            self._hangup_task.cancel()
+        self._log("hangup_scheduled", reason=why, after_s=HANGUP_AFTER_S)
+        self._hangup_task = asyncio.create_task(self._hang_up_later(why))
+
+    def agent_said(self, text: str) -> None:
+        self._agent_last = text
+
+    async def _hang_up_later(self, why: str) -> None:
+        await asyncio.sleep(HANGUP_AFTER_S)
+        if why == "caller said goodbye" and getattr(self, "_agent_last", "").rstrip().endswith("?"):
+            # "Nein, danke" can also answer a question, after which the agent asked something else: keep the line open.
+            logger.info("automatic hang-up skipped: the agent's last words were a question")
+            self._log("hangup_cancelled", text="agent asked a question")
+            self._hangup_task = None
+            return
+        try:
+            session = self.session
+        except RuntimeError:  # the agent already left the call
+            session = None
+        for _ in range(60):  # never cut the agent off mid-sentence
+            if session is None or session.agent_state != "speaking":
+                break
+            await asyncio.sleep(0.5)
+        self._hangup_task = None
+        await self.on_hangup("caller was done")
+
+    def handoff_pnr(self) -> str | None:
+        """The passenger this call was about: the verified one, else the booking reference the caller gave."""
+        return (next(reversed(list(self._identified)), None) if self._identified else None) or \
+            (next(reversed(list(self._found)), None) if self._found else None)
+
+    async def write_handoff(self) -> str | None:
+        """Let the model write a short hand-off note (what the caller asked for, what was done, what is open) and
+        log it for the call page. Facts from the call log keep it grounded. Returns None if the model fails."""
+        pnr = self.handoff_pnr()
+        facts = self.call_log.handoff_context(pnr) if (self.call_log and pnr) else "The caller was not identified."
+        try:
+            text = await asyncio.wait_for(
+                self.realtime_llm_session.query_conversation(
+                    # Tested: the task must go in as instructions; as a bare prompt the model ignores it.
+                    instructions=HANDOFF_PROMPT.format(facts=facts), prompt="Write the hand-off note now."),
+                HANDOFF_TIMEOUT_S)
+        except Exception as e:
+            logger.warning("hand-off note could not be written: %s", e)
+            return None
+        text = (text or "").strip()
+        if text:
+            self._log("handoff", pnr=pnr, text=text)
+        return text or None
+
+    @function_tool()
+    async def end_call(self, context: RunContext) -> str:
+        """Call this when the caller is done (they say thanks, goodbye or that they need nothing else) AND you have
+        said goodbye. The call then hangs up by itself shortly after, unless the caller says something else."""
+        self.schedule_hangup("agent: conversation finished")
+        return as_text({"ok": True, "note": f"The call ends in about {int(HANGUP_AFTER_S)} seconds. Say nothing "
+                        "more unless the caller speaks again."})
 
     @function_tool()
     async def propose_flight(self, context: RunContext, passenger_id: str, flight_id: str) -> str:
@@ -2021,7 +2151,7 @@ class Hotline(Agent):
         if len(summary.strip()) < 20:
             return as_text({"created": False, "reason": "Summary too short, it needs at least 20 characters."})
         if self.call_log:
-            summary = f"{summary.strip()}\n\n--- Call context (automatic) ---\n{self.call_log.handoff_context(passenger_id)}"
+            summary = f"{summary.strip()}\n\n--- Facts (automatic) ---\n{self.call_log.handoff_context(passenger_id, 700)}"
         body = {"passagierId": passenger_id, "grund": reason, "zusammenfassung": summary}
         before = dict(self._passengers.get(passenger_id) or {})
         result = await self.api.post("/rueckruf", body)
@@ -2065,6 +2195,7 @@ async def entrypoint(ctx: agents.JobContext) -> None:
             system_prompt=instructions,
             model=os.getenv("DEEPSLATE_MODEL") or None,
             tts_config=tts_config(),
+            experiments=deepslate_experiments() or None,
             vad_config=VadConfig(
                 confidence_threshold=VAD_CONFIDENCE,
                 min_volume=VAD_MIN_VOLUME,
@@ -2080,6 +2211,8 @@ async def entrypoint(ctx: agents.JobContext) -> None:
     def _caller_said(ev) -> None:
         if getattr(ev.item, "role", None) == "user" and getattr(ev.item, "text_content", None):
             hotline.caller_said(ev.item.text_content)
+        elif getattr(ev.item, "role", None) == "assistant" and getattr(ev.item, "text_content", None):
+            hotline.agent_said(ev.item.text_content)
 
     async def _stop_watching() -> None:
         hotline.stop_watching()
@@ -2088,8 +2221,30 @@ async def entrypoint(ctx: agents.JobContext) -> None:
     await session.start(
         room=ctx.room,
         agent=hotline,
-        room_options=room_io.RoomOptions(),
+        # The call is closed here, not by LiveKit, so the hand-off note can still be written after the caller left.
+        room_options=room_io.RoomOptions(close_on_disconnect=False),
     )
+
+    async def finish(why: str, delete_room: bool) -> None:
+        if hotline._finished:
+            return
+        hotline._finished = True
+        call_log.write("hangup", reason=why)
+        await hotline.write_handoff()
+        if delete_room:
+            try:
+                await ctx.delete_room()  # disconnects the caller too: the call page shows "Call ended."
+            except Exception:
+                logger.exception("could not close the room")
+        ctx.shutdown(why)
+
+    hotline.on_hangup = lambda why: finish(why, delete_room=True)
+
+    @ctx.room.on("participant_disconnected")
+    def _caller_left(participant) -> None:
+        if participant.kind != rtc.ParticipantKind.PARTICIPANT_KIND_AGENT:
+            asyncio.create_task(finish("caller hung up", delete_room=False))
+
     await greet(ctx, session)
 
     if not knowledge.done() or rules != (await knowledge)[0]:

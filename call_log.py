@@ -13,6 +13,7 @@ to see earlier calls of the same passenger. logs/ is not committed.
 """
 
 import json
+import os
 import re
 from datetime import datetime
 from pathlib import Path
@@ -54,8 +55,8 @@ class CallLog:
                 self.write("tool", name=call.name, arguments=call.arguments, result=output.output)
 
     def handoff_context(self, pnr: str, max_chars: int = 1200) -> str:
-        """Short plain-text context of this call for a colleague who takes over: who, status at the start, what was
-        checked and done, what changed, and the caller's last words."""
+        """Short plain-text facts of this call for a colleague who takes over: who, status at the start, what was
+        done and changed, and the transcript link."""
         return summarize(self.entries, pnr, self.path.name, max_chars)
 
 
@@ -80,7 +81,23 @@ def _tool_outcome(result: str) -> str:
     return "done"
 
 
+TRANSCRIPT_BASE_URL = os.getenv("TRANSCRIPT_BASE_URL") or f"http://localhost:{os.getenv('WEB_PORT', '8000')}"
+
+
+def transcript_link(file_name: str) -> str:
+    """Where a colleague can read the full transcript of a call (served by web.py)."""
+    return f"{TRANSCRIPT_BASE_URL}/transcript/{file_name}"
+
+
+def handoff_note(entries: list[dict], pnr: str | None) -> dict | None:
+    """The latest hand-off note the model wrote for this passenger (or for the call, if nobody was identified)."""
+    return next((e for e in reversed(entries) if e["kind"] == "handoff" and (pnr is None or e.get("pnr") in (pnr, None))),
+                None)
+
+
 def summarize(entries: list[dict], pnr: str, file_name: str, max_chars: int = 1200) -> str:
+    """Facts-only fallback for when the model has not written a hand-off note (yet): who, status, what was done and
+    changed. No transcript; that is behind the link."""
     booking = next((e.get("booking") for e in entries if e["kind"] == "identified" and e.get("pnr") == pnr), None) or {}
     lines = [f"Passenger {pnr}: {booking.get('vorname', '?')} {booking.get('nachname', '?')}, to {booking.get('ziel', '?')}."]
     if booking:
@@ -93,10 +110,7 @@ def summarize(entries: list[dict], pnr: str, file_name: str, max_chars: int = 12
                for e in entries if e["kind"] == "change" and e.get("pnr") == pnr and e.get("changed")]
     if changes:
         lines.append("Changed in the system: " + "; ".join(changes) + ".")
-    caller = [e["text"] for e in entries if e["kind"] == "said" and e.get("role") == "user"]
-    if caller:
-        lines.append("Caller's last words: " + " / ".join(f'"{t}"' for t in caller[-3:]))
-    lines.append(f"Full transcript: logs/calls/{file_name}")
+    lines.append(f"Full transcript: {transcript_link(file_name)}")
     text = "\n".join(lines)
     return text if len(text) <= max_chars else text[: max_chars - 3] + "..."
 
