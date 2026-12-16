@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Prints a token for joining the room from a browser or other client (valid for 24 hours).
 set -euo pipefail
-cd "$(dirname "$0")"
+cd "$(dirname "$0")/.."
 set -a; source .env.local; set +a
 export LK_NO_SKILLS_PROMPT=1
 ROOM="${1:-hotline}"

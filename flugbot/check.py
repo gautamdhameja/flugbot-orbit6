@@ -1,13 +1,13 @@
 """Checks that .env.local is correct and the SpreeAir API is reachable. Changes nothing.
 
-    uv run check.py
+    uv run -m flugbot.check
 """
 
 import asyncio
 
-import settings  # noqa: F401  (loads .env.local, the only source of keys)
+from . import settings  # noqa: F401  (loads .env.local, the only source of keys)
 
-from spreeair import SpreeAir
+from .spreeair import SpreeAir
 
 
 

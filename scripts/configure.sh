@@ -2,7 +2,7 @@
 # Asks for the team key and Deepslate credentials and writes them to .env.local.
 # Enter without input keeps the existing value. Keys are not shown while pasting.
 set -euo pipefail
-cd "$(dirname "$0")"
+cd "$(dirname "$0")/.."
 
 if [[ ! -f .env.local ]]; then
   cp .env.example .env.local
@@ -66,7 +66,7 @@ done
 echo
 
 if [[ "$missing" == 0 ]]; then
-  echo "Fertig. Weiter mit: uv run check.py"
+  echo "Fertig. Weiter mit: uv run -m flugbot.check"
 else
-  echo "Noch nicht vollständig. ./configure.sh einfach erneut ausführen."
+  echo "Noch nicht vollständig. scripts/configure.sh einfach erneut ausführen."
 fi

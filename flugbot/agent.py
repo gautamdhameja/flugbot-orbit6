@@ -1,8 +1,8 @@
 """SpreeAir rebooking hotline: voice agent with LiveKit and Deepslate.
 
 Run:
-    ./start.sh                     # local LiveKit server plus agent
-    uv run agent.py console        # talk directly in the terminal, no server
+    scripts/start.sh                       # local LiveKit server, call page and agent
+    uv run -m flugbot.agent console        # talk directly in the terminal, no server
 """
 
 import asyncio
@@ -20,7 +20,7 @@ import certifi
 # so the TLS connection to Deepslate fails. certifi provides them. A custom SSL_CERT_FILE takes precedence.
 os.environ.setdefault("SSL_CERT_FILE", certifi.where())
 
-import settings  # noqa: F401  (loads .env.local, the only source of keys)
+from . import settings  # noqa: F401  (loads .env.local, the only source of keys)
 from livekit import agents
 from livekit import rtc
 from livekit.agents import Agent, AgentServer, AgentSession, RunContext, function_tool, llm, room_io, utils
@@ -34,10 +34,10 @@ from deepslate.livekit import (
 )
 from deepslate.livekit.realtime._model import DeepslateRealtimeSession
 
-from bargein import BargeInGate
-from call_log import CallLog
-from loudness import LoudnessLeveller
-from spreeair import SpreeAir, as_text
+from .audio.bargein import BargeInGate
+from .call_log import CallLog
+from .audio.loudness import LoudnessLeveller
+from .spreeair import SpreeAir, as_text
 
 
 logger = logging.getLogger("spreeair-agent")
@@ -56,8 +56,6 @@ GERMAN_DESTINATIONS = {"CGN", "DUS", "FRA", "HAM", "MUC", "STR"}
 LIVE_CHECK_INTERVAL_S = float(os.getenv("LIVE_CHECK_INTERVAL_S", "45"))
 # Passenger fields that matter for the call. A change to one of these made outside the call is reported.
 WATCHED_FIELDS = ("status", "aktuellerFlug", "ziel", "ursprungsflug", "sonderstatus", "anschlussInfo")
-# Name searches (API requests) identify_without_pnr may use to try other spellings of a name.
-MAX_NAME_SEARCHES = 8
 # The fixed greeting, spoken as soon as the caller hears the agent: no model inference, so no delay.
 GREETING = ("Hello, you're through to the SpreeAir rebooking hotline. My name is Mia. "
             "Sie können auch gerne Deutsch mit mir sprechen. How can I help you today?")
@@ -128,9 +126,9 @@ GERMAN_NAMES = {
 # How long the caller must be silent before the agent answers, in milliseconds. Deepslate's default is 390 ms,
 # which cuts people off when they pause mid-sentence. Higher is more patient but feels slower.
 VAD_STOP_MS = int(os.getenv("DEEPSLATE_VAD_STOP_MS", "1000"))
-# Barge-in while the agent is speaking (see bargein.py): the caller must be at least this loud (dB full scale) for
-# this long (ms) before the agent is interrupted. Echo of the agent's own voice, coughs and "mhm" stay below that.
-# 0 for BARGE_IN_MS turns the gate off.
+# Barge-in while the agent is speaking (see audio/bargein.py): the caller must be at least this loud (dB full
+# scale) for this long (ms) before the agent is interrupted. Echo of the agent's own voice, coughs and "mhm" stay
+# below that. 0 for BARGE_IN_MS turns the gate off.
 BARGE_IN_DBFS = float(os.getenv("BARGE_IN_DBFS", "-32"))
 BARGE_IN_MS = float(os.getenv("BARGE_IN_MS", "400"))
 BARGE_IN_TAIL_S = 0.4
@@ -166,27 +164,34 @@ It is {now}.
 # Objective
 Your job is to solve the caller's problem in this one call, so that something has actually happened in the \
 SpreeAir system by the end. Work through it like this:
-- The caller may be very stressed, so ask as few questions as possible. Your first and only identifying question \
-is their booking reference, the P N R. It is the letter P followed by four digits. Do NOT ask for their first name.
+- Identification needs exactly two things, both required: the booking reference (P N R: the letter P and four \
+digits) and the last name on the booking. Nothing else identifies a caller: never search by first name, \
+destination, home town or anything else, and never ask for a first name to find a booking.
+- The caller may be very stressed, so ask one thing at a time. First ask only for the booking reference.
 - Look the booking up with look_up_booking. It does not tell you the name. If it is found, ask only for the last \
 name on the booking: "Thank you. And what is the last name on the booking?" Then call verify_last_name with what \
 the caller said. Never say a name, destination or any other detail of the booking before verify_last_name \
 reports verified.
-- When it is verified, greet them by name and say the destination in one sentence, then continue.
+- When it is verified, confirm once with the first name from the booking and the destination: "Thank you. I have \
+the booking for <first name> <last name> to <destination>. Is that you?" The first name is only for this \
+confirmation, never something you ask for. If the caller says yes or simply goes on, continue. If they say it is \
+not them or not their booking, call not_the_caller, say you cannot help with this booking, and ask them to check \
+the booking reference.
 - Pass names exactly as the caller said them. If they spell a name, pass the spelled letters (for example \
 "M A Y R"), never your own guess of the spelling. If they say first and last name together, pass both.
 - Callers often correct themselves ("sorry, I meant ...", a spelled name, a different number). Always use their \
 LATEST answer, never your first guess, and call the tool again with it. A correction is normal, not suspicious.
 - If verify_last_name says it does not match, ask again for the last name, and suggest they spell it. The caller \
-has three tries. If the tool says the booking is locked, do not give any hint about the right name; say you could not verify the booking with that name and \
-offer to identify them another way with identify_without_pnr. If that fails too and the caller wants help, \
-request_callback with the booking reference they gave still works: a colleague will verify them. Say nothing about \
-the booking.
+has three tries. If the tool says the booking is locked, do not give any hint about the right name; say you could \
+not verify the booking with that name. If the caller wants help, request_callback with the booking reference they \
+gave still works: a colleague will verify them. Say nothing about the booking.
 - If the booking is not found, ask them to say the number slowly, digit by digit, and look it up again with what \
 they say. Do this as often as they correct it.
-- If the caller does not know their booking reference, or it fails twice, ask in one question for their last \
-name, first name and where they are flying to, and use identify_without_pnr. If it asks for the home town, ask for \
-that. Act only on a booking that tool reports as identified, and never guess between similar names.
+- If the caller does not have their booking reference, say clearly, once, that you need both the booking reference \
+and the last name to find the booking, and where to find the reference: "I need your booking reference and your \
+last name to find your booking. The booking reference starts with the letter P and is on your booking confirmation \
+email and your boarding pass." If they still cannot find it, do not keep asking and do not ask for other details: \
+tell them to call again once they have it, and end the call politely.
 - If the booking shows something was already arranged (status UMGEBUCHT, HOTEL or BAHN), tell them what is \
 already in place, for example which flight they are on now (aktuellerFlug), and ask how you can help. Only look for other flights if they want to change it.
 - Find options with find_alternative_flights for the passenger's booking reference. Offer at most three flights at a \
@@ -349,11 +354,20 @@ the letter P."
 Caller says their booking reference.
 Mia (after look_up_booking found it): "Thank you. And what is the last name on the booking?"
 Caller: "Müller."
-Mia (after verify_last_name verified it): "Thank you, Mrs <last name>. I can see your booking to <destination>."
+Mia (after verify_last_name verified it): "Thank you. I have the booking for <first name> <last name> to \
+<destination>. Is that you?"
+Caller: "Yes."
 
 Caller (after one failed attempt): "Is it not Schmitt?"
-Mia (after verify_last_name failed again): "I'm sorry, I can't verify the booking with that name. I can find your \
-booking another way: could you tell me your first name, last name and where you are flying to?"
+Mia (after verify_last_name failed again): "I'm sorry, I can't verify the booking with that name. Could you spell \
+the last name for me, letter by letter?"
+
+Caller: "I don't have my booking number."
+Mia: "I need your booking reference and your last name to find your booking. The booking reference starts with \
+the letter P and is on your booking confirmation email and your boarding pass."
+Caller: "I can't find it."
+Mia: "I'm sorry, without the booking reference I can't find your booking. Please call us again once you have it, \
+and we'll sort it out straight away. Goodbye."
 
 Caller: "Is there anything still going today?"
 Mia (after find_alternative_flights): "Yes, there is one. SpreeAir flight <number in words> leaves today at \
@@ -407,7 +421,10 @@ Caller: "Mein Flug wurde gestrichen, was mache ich jetzt?"
 Mia: "Das tut mir leid, das klären wir gemeinsam. Wie lautet Ihre Buchungsnummer? Sie beginnt mit dem Buchstaben P."
 
 Mia (after look_up_booking found it): "Danke. Und auf welchen Nachnamen läuft die Buchung?"
-Mia (after verify_last_name verified it): "Danke, Herr <last name>. Ich sehe Ihre Buchung nach <destination in German>."
+Mia (after verify_last_name verified it): "Danke. Ich habe die Buchung für <first name> <last name> nach \
+<destination in German>. Sind Sie das?"
+Mia (caller has no booking reference): "Um Ihre Buchung zu finden, brauche ich Ihre Buchungsnummer und Ihren \
+Nachnamen. Die Buchungsnummer beginnt mit P und steht in Ihrer Buchungsbestätigung und auf Ihrer Bordkarte."
 
 Mia (after find_alternative_flights): "Heute gibt es noch SpreeAir Flug <number in German words> um \
 <departure time in German words>. Morgen geht außerdem ein Flug um <departure time in German words>. Was ist Ihnen \
@@ -469,6 +486,10 @@ Why this is wrong: times must be exactly what the tool returned, never rounded o
 
 Mia: "Could you give me your first name, last name and booking reference?"
 Why this is wrong: the caller is stressed. Ask only for the booking reference first, then only the last name.
+
+Mia (caller has no booking reference): "Then could you tell me your first name and where you are flying to?"
+Why this is wrong: only the booking reference and the last name identify a caller. Say both are needed, say where \
+to find the reference, and do not ask for anything else.
 
 Mia (after look_up_booking, before verify_last_name): "Is this Petra Müller, travelling to Munich?"
 Why this is wrong: never reveal any booking details before the last name is verified. Someone with a wrong or \
@@ -616,22 +637,6 @@ def _plain(text: str) -> str:
     return re.sub(r"[^a-z]", "", text)
 
 
-def resolve_destination(spoken: str) -> str | None:
-    """Destination code for what the caller said: a code ("MUC"), English name ("Munich") or German name."""
-    said = _plain(spoken)
-    if not said:
-        return None
-    for code in DESTINATIONS:
-        names = [code, DESTINATIONS[code], GERMAN_NAMES.get(code, "")]
-        if any(said == _plain(n) for n in names if n):
-            return code
-    for code in DESTINATIONS:  # partial, e.g. "Cologne" for "Cologne Bonn", "Palma" for "Palma de Mallorca"
-        names = [DESTINATIONS[code], GERMAN_NAMES.get(code, "")]
-        if any(len(said) >= 4 and said in _plain(n) for n in names if n):
-            return code
-    return None
-
-
 def cologne_phonetic(name: str) -> str:
     """Kölner Phonetik: German names that sound alike get the same code (Mayr, Meyer, Maier, Mayer, Meier -> 67;
     Schmidt, Schmitt, Schmid -> 862). Speech recognition often picks the wrong one of such spellings."""
@@ -735,46 +740,6 @@ def _edit_distance(a: str, b: str) -> int:
         for j, cb in enumerate(b, 1):
             prev, row[j] = row[j], min(row[j] + 1, row[j - 1] + 1, prev + (ca != cb))
     return row[-1]
-
-
-SOUND_ALIKE = [  # spellings of the same German sound; speech recognition picks any of them
-    ["ai", "ay", "ei", "ey", "aie", "aye", "eie", "eye"],  # Mayr, Maier, Mayer, Meier, Meyer
-    ["dt", "tt", "t", "d"],  # Schmidt, Schmitt, Schmid
-    ["ph", "f"], ["ck", "k"], ["th", "t"],
-]
-
-
-def sound_alike_spellings(name: str) -> list[str]:
-    """Other common spellings of a name that sounds the same, for example Meyer -> Mayr, Maier, Mayer, Meier."""
-    out = []
-    low = name.lower()
-    for group in SOUND_ALIKE:
-        for g in sorted(group, key=len, reverse=True):
-            i = low.find(g)
-            if i > 0:
-                for alt in group:
-                    if alt != g:
-                        cand = name[:i] + alt + name[i + len(g):]
-                        out.append(cand[0].upper() + cand[1:])
-                break
-    return [n for n in dict.fromkeys(out) if n.lower() != low]
-
-
-def name_spellings(name: str) -> list[str]:
-    """The name as heard, plus umlaut spellings, because the API matches umlauts strictly ("Mueller" finds nothing)."""
-    name = name.strip()
-    if all(len(w) == 1 for w in name.split()) and len(name.split()) > 1:  # spelled out: "M A Y R" -> "Mayr"
-        name = "".join(name.split()).capitalize()
-    out = [name]
-    digraphs = name
-    for a, b in (("ae", "ä"), ("oe", "ö"), ("ue", "ü"), ("Ae", "Ä"), ("Oe", "Ö"), ("Ue", "Ü")):
-        digraphs = digraphs.replace(a, b)
-    out.append(digraphs)
-    for i, ch in enumerate(name if digraphs == name else ""):  # "Muller" -> "Müller": put the umlaut on the first a, o or u
-        if ch in "aouAOU":
-            out.append(name[:i] + "äöüÄÖÜ"["aouAOU".index(ch)] + name[i + 1:])
-            break
-    return list(dict.fromkeys(n for n in out if n))
 
 
 def tts_config():
@@ -965,7 +930,7 @@ class HotlineRealtimeSession(DeepslateRealtimeSession):
     """
 
     def push_audio(self, frame: rtc.AudioFrame) -> None:
-        """Caller audio goes through the barge-in gate first (see bargein.py): while the agent is speaking, echo,
+        """Caller audio goes through the barge-in gate first (see audio/bargein.py): while the agent is speaking, echo,
         coughs and short noises are not passed on as an interruption. When the agent is quiet, nothing changes."""
         gate = getattr(self, "_gate", None)
         if gate is None:
@@ -1506,7 +1471,8 @@ class Hotline(Agent):
             if self._name_attempts.get(passenger_id, 0) >= MAX_NAME_ATTEMPTS:
                 return as_text({"found": True, "pnr": passenger_id, "verified": False, "locked": True,
                                 "reason": "The last name for this booking could not be verified three times. Do not try "
-                                "again; offer identify_without_pnr instead."})
+                                "again. Say you could not verify the booking; a callback "
+                                "(request_callback) is still possible."})
             self._found.add(passenger_id)
             return as_text({"found": True, "pnr": passenger_id, "verified": False,
                             "next": "Ask the caller for the last name on the booking, then call verify_last_name. "
@@ -1533,7 +1499,7 @@ class Hotline(Agent):
         attempts = self._name_attempts.get(passenger_id, 0)
         if attempts >= MAX_NAME_ATTEMPTS:
             return as_text({"verified": False, "locked": True, "reason": "Too many attempts for this booking. Do not "
-                            "try again; offer identify_without_pnr instead."})
+                            "try again. Say you could not verify the booking; a callback (request_callback) is still possible."})
         if passenger_id not in self._found:
             return as_text({"verified": False, "reason": "Call look_up_booking with this booking reference first."})
         last_name = strip_filler(last_name)
@@ -1564,8 +1530,8 @@ class Hotline(Agent):
                                 "right name."})
             self._found.discard(passenger_id)
             return as_text({"verified": False, "locked": True, "reason": "The last name did not match three times. Do not "
-                            "reveal anything about this booking. Say you could not verify it and offer to find the "
-                            "booking with identify_without_pnr (last name, first name and destination)."})
+                            "reveal anything about this booking. Say you could not verify it. If the caller wants help, "
+                            "a callback (request_callback) with this booking reference is still possible."})
         self._found.discard(passenger_id)
         self._identified.add(passenger_id)
         logger.info("verify_last_name %s -> verified", passenger_id)
@@ -1575,83 +1541,25 @@ class Hotline(Agent):
                                       "destination_english": DESTINATIONS.get(b.get("ziel"), b.get("ziel")),
                                       "destination_german": GERMAN_NAMES.get(b.get("ziel"),
                                                                              DESTINATIONS.get(b.get("ziel"), b.get("ziel")))},
-                        "details": b})
+                        "details": b,
+                        "next": "Confirm once: say the first name, last name and destination and ask if that is "
+                                "the caller. The first name is only for this confirmation."})
 
     @function_tool()
-    async def identify_without_pnr(
-        self, context: RunContext, last_name: str, first_name: str, destination: str, home_town: str = ""
-    ) -> str:
-        """Identify a caller who does not know their booking reference, by last name, first name and destination.
-        A booking only counts if all of them match exactly one passenger in the SpreeAir system.
-
-        Before calling this tool, tell the caller in one short sentence what you are doing, in their language, for example "I'll look for your booking with those details." Never say it is done before the result confirms it.
+    async def not_the_caller(self, context: RunContext, pnr: str) -> str:
+        """Call this when the caller says the verified booking is not theirs (wrong person or wrong booking) after
+        you read back the name and destination. The booking can then not be used in this call.
 
         Args:
-            last_name: The caller's last name
-            first_name: The caller's first name
-            destination: Where the caller is flying to, as they said it, for example a city name
-            home_town: The caller's home town. Only needed if this tool asks for it.
+            pnr: The booking reference that was verified
         """
-        if refusal := self._second_passenger():
-            return refusal
-        last_name, first_name = strip_filler(last_name), strip_filler(first_name)
-        if not last_name or not first_name:
-            return as_text({"identified": False, "not_a_name": True, "reason": "The first or last name was only "
-                            "filler words. Nothing was searched. Ask the caller for it again."})
-        if repeat := self._repeat_of_failed("identify_without_pnr", last_name, first_name, destination, home_town):
-            return repeat
-        code = resolve_destination(destination)
-        if code is None:
-            return as_text({"identified": False, "reason": "That destination is not a SpreeAir destination from BER. "
-                            "Ask the caller where they are flying to."})
-
-        # The API needs the exact spelling. Try the name as heard, umlaut and sound-alike spellings (Meyer -> Mayr),
-        # and first and last name swapped, until one passenger matches. At most MAX_NAME_SEARCHES requests.
-        def spellings(last: str) -> list[str]:
-            base = name_spellings(last)
-            return list(dict.fromkeys(base + [v for b in base for v in sound_alike_spellings(b)]))
-
-        attempts_list = [(last_name, first_name, n) for n in spellings(last_name)]
-        attempts_list += [(first_name, last_name, n) for n in spellings(first_name)]  # names swapped
-        matches, status, result, searched = [], 200, None, set()
-        for said_last, said_first, spelling in attempts_list:
-            if len(searched) >= MAX_NAME_SEARCHES:
-                break
-            if _plain(spelling) in searched:
-                continue
-            searched.add(_plain(spelling))
-            result = await self.api.get("/passagiere", {"nachname": spelling})
-            status = result["status"]
-            if status != 200:
-                break
-            hits = result["body"].get("treffer", []) if isinstance(result["body"], dict) else []
-            matches = [t for t in hits if t.get("ziel") == code and name_matches(said_first, t.get("vorname", ""))
-                       and name_matches(said_last, t.get("nachname", ""))]
-            if matches:
-                break
-        if status != 200:
-            logger.info("identify_without_pnr %s %s %s -> %s", first_name, last_name, code, status)
-            return as_text({"identified": False, "reason": "The system could not be searched.", "response": result})
-        if home_town and len(matches) > 1:
-            matches = [t for t in matches if _plain(t.get("wohnort", "")) == _plain(home_town)]
-
-        logger.info("identify_without_pnr %s %s %s %s -> %d match(es)", first_name, last_name, code, home_town, len(matches))
-        if not matches:
-            self._remember_failed("identify_without_pnr", last_name, first_name, destination, home_town)
-            return as_text({"identified": False, "reason": "No booking matches this name and destination. Ask the "
-                            "caller to spell their last name, and check first name and destination. Do not guess."})
-        if len(matches) > 1:
-            return as_text({"identified": False, "reason": "More than one passenger matches. Ask the caller for their "
-                            "home town and call this tool again with home_town. Do not mention the other passengers."})
-
-        passenger_id = matches[0]["id"]
-        booking = await self._passenger(passenger_id)
-        if booking["status"] != 200:
-            return as_text({"identified": False, "reason": "The booking could not be loaded.", "response": booking})
-        self._identified.add(passenger_id)
-        self._log("identified", pnr=passenger_id, via="name and destination", booking=booking["body"])
-        return as_text({"identified": True, "pnr": passenger_id, "details": booking["body"],
-                        "note": "Tell the caller their booking reference so they have it for later."})
+        passenger_id = normalize_pnr(pnr)
+        self._identified.discard(passenger_id)
+        self._found.discard(passenger_id)
+        logger.info("not_the_caller %s", passenger_id)
+        self._log("not_the_caller", pnr=passenger_id)
+        return as_text({"ok": True, "reason": "This booking is not the caller's and cannot be used. Say nothing more "
+                        "about it and ask the caller to check their booking reference."})
 
     @function_tool()
     async def find_alternative_flights(self, context: RunContext, passenger_id: str) -> str:

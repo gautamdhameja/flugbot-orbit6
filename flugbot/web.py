@@ -1,7 +1,7 @@
 """Small web page for calling the agent from the browser: http://localhost:8000
 
-Serves web/index.html: the call button and, next to it, a passenger panel with the current status, what changed in
-the call and earlier calls of the same passenger. Started by start.sh.
+Serves static/index.html: the call button and, next to it, a passenger panel with the current status, what changed in
+the call and earlier calls of the same passenger. Started by scripts/start.sh.
 
     /token                 LiveKit token for a new room
     /api/calls             all calls, newest first (from logs/calls/)
@@ -17,10 +17,10 @@ import time
 from pathlib import Path
 
 from aiohttp import web
-import settings  # noqa: F401  (loads .env.local, the only source of keys)
+from . import settings  # noqa: F401  (loads .env.local, the only source of keys)
 from livekit import api
 
-import call_log
+from . import call_log
 
 _here = Path(__file__).resolve().parent
 
@@ -30,7 +30,7 @@ _live_cache: dict[str, tuple[float, dict]] = {}
 
 
 async def index(_: web.Request) -> web.FileResponse:
-    return web.FileResponse(_here / "web" / "index.html")
+    return web.FileResponse(_here / "static" / "index.html")
 
 
 async def token(_: web.Request) -> web.Response:

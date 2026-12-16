@@ -20,7 +20,7 @@ from pathlib import Path
 from zoneinfo import ZoneInfo
 
 BERLIN = ZoneInfo("Europe/Berlin")
-FOLDER = Path(__file__).resolve().parent / "logs" / "calls"
+FOLDER = Path(__file__).resolve().parent.parent / "logs" / "calls"
 _SAFE_NAME = re.compile(r"^[\w.-]+\.jsonl$")
 
 
@@ -103,7 +103,7 @@ def summarize(entries: list[dict], pnr: str, file_name: str, max_chars: int = 12
     if booking:
         lines.append(f"Status at start of call: {booking.get('status')}, current flight {booking.get('aktuellerFlug')}.")
     actions = [f"{e['name']}: {_tool_outcome(e.get('result', ''))}" for e in entries
-               if e["kind"] == "tool" and e.get("name") not in ("look_up_booking", "verify_last_name", "identify_without_pnr")]
+               if e["kind"] == "tool" and e.get("name") not in ("look_up_booking", "verify_last_name", "not_the_caller")]
     if actions:
         lines.append("Done in this call: " + "; ".join(actions[-6:]) + ".")
     changes = [f"{e.get('action')}: " + ", ".join(f"{k} {v[0]} -> {v[1]}" for k, v in e.get("changed", {}).items())

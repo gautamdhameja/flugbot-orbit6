@@ -6,8 +6,8 @@ LiveKit and Deepslate for the Deepslate "Strike Day at BER" challenge.
 ## What the agent does
 
 - **Speaks English and German.** It greets the caller straight away and then follows their language.
-- **Identifies the caller.** It asks for the booking reference (e.g. P-1042), then confirms the last name. Without
-  a reference, it identifies them by name and destination.
+- **Identifies the caller.** It needs both the booking reference (e.g. P-1042) and the last name on the booking,
+  then reads back the first name and destination to confirm. Without a reference it says where to find one.
 - **Solves the problem in the SpreeAir system.** It can rebook, book a hotel, issue a rail voucher, give lounge
   access to gold customers, or request a callback.
 - **Books only after a clear yes.** It proposes one flight at a time and offers the others if the caller says no.
@@ -30,19 +30,19 @@ brew install uv livekit livekit-cli
 Enter your SpreeAir team key and Deepslate details. They are written to `.env.local`:
 
 ```bash
-./configure.sh
+scripts/configure.sh
 ```
 
 Install dependencies and check the connection. It should print `ok` twice:
 
 ```bash
-uv sync && uv run check.py
+uv sync && uv run -m flugbot.check
 ```
 
 Start everything:
 
 ```bash
-./start.sh
+scripts/start.sh
 ```
 
 Open http://localhost:8000, click **Call** and allow the microphone.
@@ -53,7 +53,7 @@ Data → Experiments → Enable**.
 For quick tests in the terminal, without the call page:
 
 ```bash
-uv run agent.py console
+uv run -m flugbot.agent console
 ```
 
 ## The call page
@@ -93,16 +93,22 @@ from your cloud project.
 
 ## Files
 
-| File | Purpose |
-|---|---|
-| `agent.py` | The agent: prompt, tools and rule checks, call start and end |
-| `bargein.py` | Keeps echo, coughs and noise from interrupting the agent |
-| `loudness.py` | Keeps the agent's volume steady and smooth |
-| `call_log.py` | One log per call in `logs/calls/`, and the hand-off summary |
-| `web.py`, `web/index.html` | The call page and transcript pages |
-| `spreeair.py` | Small client for the SpreeAir API |
-| `settings.py` | Loads `.env.local` |
-| `configure.sh`, `check.py`, `start.sh` | Setup, connection check, start everything |
+```
+flugbot/                 Python package
+  agent.py               the agent: prompt, tools and rule checks, call start and end
+  audio/bargein.py       keeps echo, coughs and noise from interrupting the agent
+  audio/loudness.py      keeps the agent's volume steady and smooth
+  call_log.py            one log per call in logs/calls/, and the hand-off summary
+  web.py                 the call page and transcript pages
+  static/index.html      the call page itself
+  spreeair.py            small client for the SpreeAir API
+  settings.py            loads .env.local
+  check.py               connection check
+scripts/                 configure.sh (setup), start.sh (start everything), token.sh (room token)
+config/livekit.yaml      local LiveKit server
+.env.local               your keys and settings (not committed; template: .env.example)
+logs/                    call logs and server logs (not committed)
+```
 
 ## Links
 

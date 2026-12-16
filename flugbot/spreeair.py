@@ -10,7 +10,7 @@ from typing import Any
 
 import httpx
 
-import settings  # noqa: F401  (loads .env.local, the only source of keys)
+from . import settings  # noqa: F401  (loads .env.local, the only source of keys)
 
 # How long to wait for a response, in seconds.
 TIMEOUT_S = 30.0
