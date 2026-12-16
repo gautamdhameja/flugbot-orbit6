@@ -1,18 +1,14 @@
-"""Prüft, ob .env.local stimmt und die SpreeAir-Schnittstelle erreichbar ist. Ändert nichts.
+"""Checks that .env.local is correct and the SpreeAir API is reachable. Changes nothing.
 
     uv run check.py
 """
 
 import asyncio
-from pathlib import Path
 
-from dotenv import load_dotenv
+import settings  # noqa: F401  (loads .env.local, the only source of keys)
 
 from spreeair import SpreeAir
 
-_here = Path(__file__).resolve().parent
-load_dotenv(_here / ".env")
-load_dotenv(_here / ".env.local", override=True)
 
 
 async def main() -> None:

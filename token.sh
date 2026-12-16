@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Gibt einen Token aus, mit dem ihr im Browser dem Raum beitretet (24 Stunden gültig).
+# Prints a token for joining the room from a browser or other client (valid for 24 hours).
 set -euo pipefail
 cd "$(dirname "$0")"
 set -a; source .env.local; set +a

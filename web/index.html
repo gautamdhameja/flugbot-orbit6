@@ -1,34 +1,83 @@
 <!doctype html>
-<html lang="de">
+<html lang="en">
 <head>
 <meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
 <title>SpreeAir Hotline</title>
 <style>
-  body { font-family: system-ui, sans-serif; max-width: 640px; margin: 40px auto; padding: 0 16px; color: #1a1a1a; }
-  h1 { font-size: 22px; margin-bottom: 4px; }
-  #status { color: #555; margin-bottom: 16px; }
-  button { font-size: 16px; padding: 10px 20px; border-radius: 6px; border: 1px solid #888; background: #f4f4f4; cursor: pointer; }
-  button.an { background: #c62828; color: #fff; border-color: #c62828; }
-  #log { margin-top: 20px; border-top: 1px solid #ddd; padding-top: 12px; }
-  #log p { margin: 6px 0; }
-  .agent { color: #0d47a1; }
+  :root { --ink: #1a1f26; --muted: #5d6673; --line: #dde2e8; --panel: #f6f8fa; --accent: #12407a; --ok: #1b7a3d; --warn: #a15c00; --bad: #b3261e; }
+  * { box-sizing: border-box; }
+  body { font-family: system-ui, -apple-system, "Segoe UI", sans-serif; margin: 0; color: var(--ink); background: #fff; }
+  header { padding: 14px 24px; border-bottom: 1px solid var(--line); display: flex; align-items: baseline; gap: 12px; }
+  header h1 { font-size: 19px; margin: 0; }
+  header span { color: var(--muted); font-size: 14px; }
+  main { display: grid; grid-template-columns: minmax(280px, 380px) 1fr; gap: 24px; padding: 20px 24px; max-width: 1200px; }
+  @media (max-width: 820px) { main { grid-template-columns: 1fr; } }
+  h2 { font-size: 13px; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); margin: 22px 0 8px; }
+  h2:first-child { margin-top: 0; }
+  #status { color: var(--muted); margin: 10px 0 14px; min-height: 1.4em; }
+  button { font: inherit; font-size: 16px; padding: 10px 22px; border-radius: 6px; border: 1px solid #8a94a0; background: #f4f6f8; cursor: pointer; }
+  button.on { background: var(--bad); color: #fff; border-color: var(--bad); }
+  button.small { font-size: 13px; padding: 4px 10px; }
+  #log p { margin: 6px 0; line-height: 1.4; }
+  #log .agent { color: #0d47a1; }
+  .card { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 14px 16px; margin-bottom: 12px; }
+  .row { display: flex; flex-wrap: wrap; gap: 6px 18px; align-items: baseline; }
+  .name { font-size: 20px; font-weight: 600; }
+  .muted { color: var(--muted); font-size: 14px; }
+  .badge { display: inline-block; font-size: 13px; font-weight: 600; padding: 2px 9px; border-radius: 999px; background: #e4e8ee; }
+  .badge.GESTRANDET { background: #fde7e5; color: var(--bad); }
+  .badge.UMGEBUCHT, .badge.HOTEL, .badge.BAHN { background: #e2f3e8; color: var(--ok); }
+  .badge.live { background: #fde7e5; color: var(--bad); }
+  .badge.warn { background: #fff1db; color: var(--warn); }
+  dl { display: grid; grid-template-columns: max-content 1fr; gap: 4px 14px; margin: 10px 0 0; font-size: 15px; }
+  dt { color: var(--muted); }
+  dd { margin: 0; }
+  ul.plain { list-style: none; padding: 0; margin: 0; }
+  ul.plain li { padding: 7px 0; border-top: 1px solid var(--line); font-size: 14px; }
+  ul.plain li:first-child { border-top: 0; }
+  .change b { font-weight: 600; }
+  .arrow { color: var(--muted); padding: 0 4px; }
+  pre { white-space: pre-wrap; font: 13px/1.5 ui-monospace, Menlo, monospace; margin: 8px 0 0; }
+  details summary { cursor: pointer; color: var(--accent); font-size: 14px; }
+  #calls li { cursor: pointer; }
+  #calls li:hover, #calls li.sel { background: #eef3fa; }
+  .empty { color: var(--muted); font-size: 14px; font-style: italic; }
 </style>
 </head>
 <body>
-<h1>SpreeAir Umbuchungs-Hotline</h1>
-<div id="status">Bereit.</div>
-<button id="knopf">Anrufen</button>
-<div id="log"></div>
+<header><h1>SpreeAir Rebooking Hotline</h1><span>Strike at BER · live agent console</span></header>
+<main>
+  <section>
+    <h2>Call</h2>
+    <button id="knopf">Call</button>
+    <div id="status">Ready.</div>
+    <h2>Transcript</h2>
+    <div id="log"><p class="empty">The conversation appears here during a call.</p></div>
+    <h2>Recent calls</h2>
+    <ul class="plain" id="calls"><li class="empty">No calls yet.</li></ul>
+  </section>
+  <section id="panel">
+    <h2>Passenger</h2>
+    <div id="passengers"><p class="empty">Start a call. Once the agent has identified the caller, their booking shows up here.</p></div>
+    <h2>Agent actions in this call</h2>
+    <ul class="plain card" id="actions"><li class="empty">None yet.</li></ul>
+  </section>
+</main>
 
 <script src="https://cdn.jsdelivr.net/npm/livekit-client@2.26.3/dist/livekit-client.umd.min.js"></script>
 <script>
+// ---------- call ----------
 const { Room, RoomEvent, Track } = LivekitClient;
 const knopf = document.getElementById("knopf");
 const status = document.getElementById("status");
 const log = document.getElementById("log");
 let room = null;
+let currentRoom = null;   // room of the call on this page
+let viewingFile = null;   // a call picked from "Recent calls"
 
 function zeile(wer, text, klasse) {
+  if (log.querySelector(".empty")) log.innerHTML = "";
   const p = document.createElement("p");
   p.className = klasse || "";
   p.textContent = wer + ": " + text;
@@ -37,45 +86,248 @@ function zeile(wer, text, klasse) {
 
 async function anrufen() {
   knopf.disabled = true;
-  status.textContent = "Verbinde ...";
+  status.textContent = "Connecting ...";
   const antwort = await fetch("/token").then(r => r.json());
   room = new Room();
+  currentRoom = antwort.room; viewingFile = null;
+  log.innerHTML = "";
 
   room.on(RoomEvent.TrackSubscribed, (track) => {
     if (track.kind === Track.Kind.Audio) document.body.appendChild(track.attach());
   });
-  room.on(RoomEvent.ParticipantConnected, (p) => { status.textContent = "Verbunden mit " + p.identity; });
+  room.on(RoomEvent.ParticipantConnected, () => { status.textContent = "Connected to the agent."; });
   room.on(RoomEvent.Disconnected, () => auflegen());
 
   room.registerTextStreamHandler("lk.transcription", async (reader, info) => {
     const text = await reader.readAll();
     if (!text.trim()) return;
     const vomAgent = info.identity !== room.localParticipant.identity;
-    zeile(vomAgent ? "Agent" : "Ihr", text, vomAgent ? "agent" : "");
+    zeile(vomAgent ? "Agent" : "You", text, vomAgent ? "agent" : "");
   });
 
   await room.connect(antwort.url, antwort.token);
-  knopf.textContent = "Auflegen";
-  knopf.className = "an";
+  knopf.textContent = "Hang up";
+  knopf.className = "on";
   knopf.disabled = false;
-  status.textContent = "Im Raum " + antwort.room + ". Bitte Mikrofon erlauben ...";
-  await room.localParticipant.setMicrophoneEnabled(true);
-  if (room && room.remoteParticipants.size === 0) status.textContent = "Im Raum " + antwort.room + ", warte auf den Agent ...";
+  status.textContent = "In the call. Please allow the microphone ...";
+  // The browser cleans the microphone before it is sent: noise suppression, echo cancellation (so the agent does
+  // not hear itself) and voice isolation where the browser supports it. Less noise reaches speech detection.
+  await room.localParticipant.setMicrophoneEnabled(true, {
+    noiseSuppression: true, echoCancellation: true, autoGainControl: true, voiceIsolation: true,
+  });
+  if (room && room.remoteParticipants.size === 0) status.textContent = "In the call, waiting for the agent ...";
+  refresh();
 }
 
 async function auflegen() {
   if (room) { const r = room; room = null; await r.disconnect(); }
   document.querySelectorAll("audio").forEach(a => a.remove());
-  status.textContent = "Aufgelegt.";
-  knopf.textContent = "Anrufen";
+  status.textContent = "Call ended.";
+  knopf.textContent = "Call";
   knopf.className = "";
   knopf.disabled = false;
 }
 
 knopf.onclick = () => (room ? auflegen() : anrufen().catch(e => {
-  status.textContent = "Fehler: " + e.message;
+  status.textContent = "Error: " + e.message;
   knopf.disabled = false;
 }));
+
+// ---------- passenger panel ----------
+const DEST = { AMS: "Amsterdam", CGN: "Cologne Bonn", CPH: "Copenhagen", DUS: "Düsseldorf", FRA: "Frankfurt", HAM: "Hamburg",
+  LIS: "Lisbon", MUC: "Munich", PMI: "Palma de Mallorca", STR: "Stuttgart", VIE: "Vienna", ZRH: "Zurich" };
+const STATUS = { GESTRANDET: "Stranded", UMGEBUCHT: "Rebooked", HOTEL: "Hotel booked", BAHN: "Rail voucher issued" };
+const FIELD = { aktuellerFlug: "Current flight", status: "Status", ursprungsflug: "Original flight", ziel: "Destination" };
+const ACTION = { rebook_passenger: "Rebooked", book_hotel: "Hotel booked", issue_rail_voucher: "Rail voucher issued", request_callback: "Callback requested" };
+const TOOL = { look_up_booking: "Looked up booking", verify_last_name: "Checked last name", identify_without_pnr: "Identified by name", find_alternative_flights: "Searched flights",
+  rebook_passenger: "Rebooking", book_hotel: "Hotel", issue_rail_voucher: "Rail voucher", request_callback: "Callback" };
+
+function el(tag, cls, text) {
+  const e = document.createElement(tag);
+  if (cls) e.className = cls;
+  if (text !== undefined && text !== null) e.textContent = text;
+  return e;
+}
+const time = t => (t || "").slice(11, 16);
+const val = (field, v) => v == null ? "none" : field === "status" ? (STATUS[v] || v) : field === "ziel" ? (DEST[v] || v) : String(v);
+
+async function readLive(pnr) {
+  // One live read of the passenger and their flights. The server caches it for 30 s, so the agent's rate limit is safe.
+  if (readLive.busy[pnr]) return;
+  readLive.busy[pnr] = true;
+  try {
+    const r = await fetch(`/api/passenger/${encodeURIComponent(pnr)}`).then(r => r.json());
+    r.fetched = Date.now();
+    render.lastLive[pnr] = r;
+  } finally { readLive.busy[pnr] = false; }
+  renderPassengers(render.lastData);
+}
+readLive.busy = {};
+
+function flightText(nr, f, rec) {
+  if (!nr) return "none";
+  if (!f) return `${nr} (status and seats: refresh from API)`;
+  const st = { OK: "on time", DLY: "delayed", CNL: "CANCELLED" }[f.stat] || f.stat;
+  const day = f.datum === new Date().toLocaleDateString("sv-SE", { timeZone: "Europe/Berlin" }) ? "today" : f.datum;
+  let seats = `${f.freiePlaetze} free seat(s)`;
+  if (nr === rec.aktuellerFlug && f.freiePlaetze === 0) seats = "0 free seats: fully booked, this passenger holds a seat";
+  return `${nr} · ${day} ${f.abflug} · ${st} · ${seats}`;
+}
+
+function statusCard(p, rec, source) {
+  const card = el("div", "card");
+  const top = el("div", "row");
+  top.append(el("span", "name", `${rec.vorname} ${rec.nachname}`), el("span", `badge ${rec.status}`, STATUS[rec.status] || rec.status));
+  card.append(top);
+  const flights = (source.live && source.live.flights) || {};
+  const dl = el("dl");
+  const add = (k, v) => { if (v) { dl.append(el("dt", null, k), el("dd", null, v)); } };
+  add("PNR", p.pnr);
+  add("Destination", DEST[rec.ziel] || rec.ziel);
+  add("Original flight", flightText(rec.ursprungsflug, flights[rec.ursprungsflug], rec));
+  add("Current flight", flightText(rec.aktuellerFlug, flights[rec.aktuellerFlug], rec));
+  add("Home town", rec.wohnort);
+  add("Frequent flyer", rec.vielflieger && rec.vielflieger !== "KEIN" ? rec.vielflieger : null);
+  add("Special", rec.anschlussInfo ? `Connection: ${rec.anschlussInfo}` : rec.sonderstatus);
+  card.append(dl);
+
+  if (source.mismatch) {
+    const w = el("div", "row");
+    w.style.marginTop = "10px";
+    w.append(el("span", "badge warn", "Differs from call log"),
+             el("span", "muted", `The log had: ${STATUS[source.mismatch.status] || source.mismatch.status}, current flight ` +
+                `${source.mismatch.aktuellerFlug || "none"}. Shown above is the live record from the API.`));
+    card.append(w);
+  }
+  const live = el("div", "row");
+  live.style.marginTop = "10px";
+  const btn = el("button", "small", "Refresh from API");
+  btn.onclick = () => { btn.disabled = true; readLive(p.pnr); };
+  const lv = source.live;
+  let label = p.latest_time ? `From the call log: as the agent read it at ${time(p.latest_time)}.` : "From the call log.";
+  if (source.usedLive) label = `Live from the SpreeAir API at ${lv.read_at}${lv.cached ? " (cached)" : ""}.`;
+  else if (lv && !lv.record) label += ` Live read failed (${lv.status}${lv.status === 429 ? ", rate limited" : ""}).`;
+  live.append(btn, el("span", "muted", label));
+  card.append(live);
+  return card;
+}
+
+function renderPassengers(data) {
+  const box = document.getElementById("passengers");
+  box.innerHTML = "";
+  if (!data || !data.passengers || !data.passengers.length) {
+    box.append(el("p", "empty", data && data.call ? "The agent has not identified the caller yet." : "Start a call. Once the agent has identified the caller, their booking shows up here."));
+    return;
+  }
+  for (const p of data.passengers) {
+    // Calls not running right now: read the passenger live once by itself. During a live call stay on the log,
+    // so the agent keeps the API's rate limit to itself.
+    const lv = render.lastLive[p.pnr];
+    const callLive = data.call && data.call.live && !viewingFile;
+    if (!callLive && (!lv || Date.now() - lv.fetched > 60000)) readLive(p.pnr);
+    // Use the live read only while it is newer than what the agent last read.
+    const logged = p.latest || p.at_start || {};
+    const usedLive = !!(lv && lv.record && lv.fetched > Date.parse(p.latest_time || 0));
+    const rec = usedLive ? lv.record : logged;
+    const mismatch = usedLive && (logged.status !== lv.record.status || (logged.aktuellerFlug || null) !== (lv.record.aktuellerFlug || null))
+      ? logged : null;
+    box.append(statusCard(p, rec, { live: lv, usedLive, mismatch }));
+
+    box.append(el("h2", null, "Changed in this call"));
+    const ch = el("ul", "plain card");
+    if (!p.changes.length) ch.append(el("li", "empty", "Nothing changed yet."));
+    for (const c of p.changes) {
+      const li = el("li", "change");
+      li.append(el("b", null, `${time(c.time)}  ${ACTION[c.action] || c.action}`));
+      const fields = Object.entries(c.changed || {});
+      if (!fields.length) li.append(el("div", "muted", "No visible change in the passenger record."));
+      for (const [k, [a, b]] of fields) {
+        const d = el("div");
+        d.append(el("span", "muted", `${FIELD[k] || k}: `), el("span", null, val(k, a)), el("span", "arrow", "→"), el("b", null, val(k, b)));
+        li.append(d);
+      }
+      ch.append(li);
+    }
+    box.append(ch);
+
+    box.append(el("h2", null, "Earlier calls"));
+    const ec = el("ul", "plain card");
+    if (!p.earlier_calls.length) ec.append(el("li", "empty", "No earlier calls from this passenger."));
+    for (const e of p.earlier_calls) {
+      const li = el("li");
+      const det = el("details");
+      det.dataset.key = `earlier-${e.file}-${p.pnr}`;
+      det.append(el("summary", null, `${(e.started || "").slice(0, 10)} ${time(e.started)} · ${e.changes} change(s)`), el("pre", null, e.summary));
+      li.append(det);
+      ec.append(li);
+    }
+    box.append(ec);
+
+    const ho = el("details", "card");
+    ho.dataset.key = `handoff-${p.pnr}`;
+    ho.append(el("summary", null, "Hand-off summary for a colleague"), el("pre", null, p.handoff));
+    box.append(ho);
+  }
+}
+
+function renderActions(data) {
+  const ul = document.getElementById("actions");
+  ul.innerHTML = "";
+  const tools = (data && data.tools) || [];
+  if (!tools.length) { ul.append(el("li", "empty", "None yet.")); return; }
+  for (const t of tools.slice().reverse()) {
+    const li = el("li");
+    li.append(el("b", null, `${time(t.time)}  ${TOOL[t.name] || t.name}: `), el("span", null, t.outcome));
+    ul.append(li);
+  }
+}
+
+function renderCalls(list) {
+  const ul = document.getElementById("calls");
+  ul.innerHTML = "";
+  if (!list.length) { ul.append(el("li", "empty", "No calls yet.")); return; }
+  for (const c of list.slice(0, 12)) {
+    const li = el("li");
+    const mine = currentRoom && c.file.endsWith(`-${currentRoom}.jsonl`);
+    if ((viewingFile && viewingFile === c.file) || (!viewingFile && mine)) li.className = "sel";
+    li.append(el("span", null, `${time(c.started)}  ${c.names.join(", ") || "not identified"}  `));
+    if (c.live) li.append(el("span", "badge live", "live"));
+    if (c.changes) li.append(el("span", "badge", `${c.changes} change(s)`));
+    li.onclick = () => { viewingFile = mine ? null : c.file; refresh(); };
+    ul.append(li);
+  }
+}
+
+function renderTranscript(data) {
+  // During a live call on this page the transcript streams in directly; otherwise show the logged one.
+  if (room && !viewingFile) return;
+  const lines = (data && data.transcript) || [];
+  log.innerHTML = "";
+  if (!lines.length) { log.append(el("p", "empty", "The conversation appears here during a call.")); return; }
+  for (const t of lines) {
+    const agentLine = t.role === "assistant";
+    const p = el("p", agentLine ? "agent" : "", `${time(t.time)}  ${agentLine ? "Agent" : "Caller"}: ${t.text}`);
+    log.prepend(p);
+  }
+}
+
+function render(data) {
+  const open = new Set([...document.querySelectorAll("details[open]")].map(d => d.dataset.key));
+  render.lastData = data; renderPassengers(data); renderActions(data); renderTranscript(data);
+  document.querySelectorAll("details").forEach(d => { if (open.has(d.dataset.key)) d.open = true; });
+}
+render.lastLive = {};
+
+async function refresh() {
+  try {
+    const q = viewingFile ? `file=${encodeURIComponent(viewingFile)}` : currentRoom ? `room=${encodeURIComponent(currentRoom)}` : "";
+    const [call, list] = await Promise.all([fetch(`/api/call?${q}`).then(r => r.json()), fetch("/api/calls").then(r => r.json())]);
+    render(call);
+    renderCalls(list.calls || []);
+  } catch (e) { /* server restarting; try again on the next tick */ }
+}
+refresh();
+setInterval(refresh, 2000);
 </script>
 </body>
 </html>

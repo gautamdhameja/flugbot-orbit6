@@ -1,7 +1,7 @@
 [project]
 name = "spreeair-starter"
 version = "0.1.0"
-description = "Starter für die Challenge Streiktag am BER: Voice Agent mit LiveKit und Deepslate"
+description = "Starter for the Strike Day at BER challenge: voice agent with LiveKit and Deepslate"
 requires-python = ">=3.12"
 dependencies = [
     "deepslate-livekit==0.1.28",
@@ -11,4 +11,5 @@ dependencies = [
     "httpx",
     "python-dotenv",
     "certifi>=2026.11.20",
+    "numpy",
 ]

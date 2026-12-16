@@ -1,5 +1,5 @@
-# Lokaler LiveKit-Server. Die Schlüssel kommen über start.sh aus .env.local.
-# Lauscht auf allen Netzwerkschnittstellen, sonst bekommen Browser keine WebRTC-Verbindung.
+# Local LiveKit server. The keys come from .env.local via start.sh.
+# Listens on all network interfaces, otherwise browsers cannot establish a WebRTC connection.
 #   livekit-server --config livekit.yaml
 port: 7880
 rtc:

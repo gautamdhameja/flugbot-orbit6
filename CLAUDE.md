@@ -1,36 +1,39 @@
 # CLAUDE.md: SpreeAir Starter
 
-Dieses Repo ist der Starter für die Challenge "Streiktag am BER" der Deepslate GmbH. Das Team baut die
-Umbuchungs-Hotline der fiktiven Airline SpreeAir als Voice Agent mit LiveKit und Deepslate. Überblick: `README.md`.
+This repo is the starter for the "Strike Day at BER" ("Streiktag am BER") challenge by Deepslate GmbH. The team builds
+the rebooking hotline of the fictional airline SpreeAir as a voice agent with LiveKit and Deepslate. Overview: `README.md`.
 
-## Einrichten
+## Setup
 
-Wenn das Team dich bittet, das Projekt einzurichten, gehe diese Schritte der Reihe nach durch und sag nach jedem
-Schritt kurz, was passiert ist. Brich bei einem Fehler ab und erkläre ihn, statt Schritte zu überspringen.
+When the team asks you to set up the project, go through these steps in order and briefly say what happened after
+each step. Stop on an error and explain it instead of skipping steps.
 
-1. **Werkzeuge prüfen:** `uv --version`, `livekit-server --version`, `lk --version`.
-   Fehlt etwas: auf macOS `brew install uv livekit livekit-cli`. Auf Linux `uv` von https://docs.astral.sh/uv/ und
-   LiveKit von https://docs.livekit.io/home/self-hosting/local/. Auf Windows über WSL arbeiten.
-2. **Abhängigkeiten:** `uv sync`
-3. **Zugangsdaten:** Das Team braucht seinen SpreeAir-Team-Key (von der Orga) und einen eigenen Account auf der
-   Deepslate-Plattform (Vendor ID, Organization ID, API Key, Voice ID).
-   - Bitte das Team, in einem eigenen Terminal `./configure.sh` auszuführen. Das Skript fragt alles ab und schreibt
-     `.env.local`. Es ist interaktiv, du kannst es nicht selbst ausfüllen.
-   - Lass dir keine Schlüssel in den Chat schicken und gib Werte aus `.env.local` nie aus. Prüfe nur, ob sie gesetzt sind:
+1. **Check tools:** `uv --version`, `livekit-server --version`, `lk --version`.
+   If something is missing: on macOS `brew install uv livekit livekit-cli`. On Linux, `uv` from https://docs.astral.sh/uv/
+   and LiveKit from https://docs.livekit.io/home/self-hosting/local/. On Windows, work through WSL.
+2. **Dependencies:** `uv sync`
+3. **Credentials:** The team needs its SpreeAir team key (from the organizers) and its own account on the
+   Deepslate platform (Vendor ID, Organization ID, API Key, Voice ID).
+   - Ask the team to run `./configure.sh` in their own terminal. The script asks for everything and writes
+     `.env.local`. It is interactive; you cannot fill it in yourself.
+   - Do not let anyone send keys into the chat, and never print values from `.env.local`. Only check whether they are set:
      `grep -E '^(SPREEAIR_KEY|DEEPSLATE_[A-Z_]+)=.' .env.local | cut -d= -f1`
-4. **Preview-Modell:** Der Starter nutzt `opal-v3.0-preview`. Erinnere das Team, es einmal freizuschalten: auf der
-   Deepslate-Plattform **Organization → Basic Data**, Karte **Experiments**, beim Modell **Enable**.
-5. **Verbindung prüfen:** `uv run check.py` muss zweimal `ok` zeigen.
-6. **Erster Test:** Bitte das Team, in seinem Terminal `uv run agent.py console --text` zu starten und einen
-   Nachnamen zu nennen. Für Sprache im Browser: `./start.sh`, dann http://localhost:8000 öffnen.
+4. **Preview model:** The starter uses `opal-v3.0-preview`. Remind the team to enable it once: on the
+   Deepslate platform, **Organization → Basic Data**, card **Experiments**, click **Enable** next to the model.
+5. **Check connection:** `uv run check.py` must show `ok` twice.
+6. **First test:** Ask the team to run `uv run agent.py console --text` in their terminal and give a
+   last name. For voice in the browser: `./start.sh`, then open http://localhost:8000.
 
-## Am Agent arbeiten
+## Working on the agent
 
-- `agent.py`: Anweisungen in `INSTRUCTIONS`, Tools als Methoden mit `@function_tool()` in der Klasse `Hotline`.
-  Die zwei vorhandenen Tools sind das Muster für weitere.
-- `spreeair.py`: kleiner Client. `get` und `post` geben immer `{"status", "body"}` zurück, auch bei Fehlern.
-- API-Doku: https://spreeair-production.up.railway.app/docs
-- Agent Desk mit Daten und Audit-Log des Teams (Login mit dem Team-Key):
+- `agent.py`: instructions in `INSTRUCTIONS`, tools as methods with `@function_tool()` in the `Hotline` class.
+  The system prompt follows https://docs.deepslate.eu/prompt-engineering/system-prompt and is filled in per call
+  (date, live rules, situation reports). Tools check the strike rules in code before calling the API.
+- The API is rate limited (`429`, wait 30 seconds): keep requests per tool low.
+- `loudness.py`: levels the agent's audio in `Hotline.realtime_audio_output_node`, so the volume stays steady.
+- `spreeair.py`: small client. `get` and `post` always return `{"status", "body"}`, even on errors.
+- API docs: https://spreeair-production.up.railway.app/docs
+- Agent Desk with the team's data and audit log (log in with the team key):
   https://spreeair-production.up.railway.app/desk
-- Am Ende eines Gesprächs muss im System wirklich etwas passiert sein. Das Audit-Log im Desk zeigt, was der Agent
-  tatsächlich getan hat.
+- By the end of a call, something must actually have happened in the system. The audit log in the Desk shows what
+  the agent actually did.

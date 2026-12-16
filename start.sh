@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
-# Startet den lokalen LiveKit-Server (nur wenn LIVEKIT_URL auf localhost zeigt), die Anruf-Seite und den Agent.
-# Strg+C beendet alles.
+# Starts the local LiveKit server (only if LIVEKIT_URL points to localhost), the call page and the agent.
+# Ctrl+C stops everything.
 set -euo pipefail
 cd "$(dirname "$0")"
 
 if grep -q '^LIVEKIT_API_SECRET=$' .env.local; then
-  # Eigenes zufälliges Secret, weil der lokale LiveKit-Server im Netzwerk erreichbar ist.
+  # Own random secret, because the local LiveKit server is reachable on the network.
   secret="$(openssl rand -hex 24)"
   awk -v s="$secret" '/^LIVEKIT_API_SECRET=$/ { print "LIVEKIT_API_SECRET=" s; next } { print }' .env.local > .env.local.tmp
   mv .env.local.tmp .env.local

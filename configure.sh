@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Fragt nach Team-Key und Deepslate-Zugangsdaten und schreibt sie in .env.local.
-# Enter ohne Eingabe behält den bisherigen Wert. Schlüssel werden beim Einfügen nicht angezeigt.
+# Asks for the team key and Deepslate credentials and writes them to .env.local.
+# Enter without input keeps the existing value. Keys are not shown while pasting.
 set -euo pipefail
 cd "$(dirname "$0")"
 
@@ -17,7 +17,7 @@ current() {
 write_value() {
   local name="$1" value="$2"
   if grep -q "^$name=" .env.local; then
-    # Wert über ENVIRON übergeben, damit Sonderzeichen wie / & \ unverändert bleiben.
+    # Pass the value via ENVIRON so special characters like / & \ stay unchanged.
     NAME="$name" VALUE="$value" awk '
       index($0, ENVIRON["NAME"] "=") == 1 { print ENVIRON["NAME"] "=" ENVIRON["VALUE"]; next }
       { print }
@@ -38,7 +38,7 @@ ask() {
   else
     read -rp "$label$hint: " value
   fi
-  # Leerzeichen und Zeilenenden vom Einfügen entfernen.
+  # Strip spaces and line endings from pasting.
   value="$(printf '%s' "$value" | tr -d '[:space:]')"
   if [[ -n "$value" ]]; then
     write_value "$name" "$value"

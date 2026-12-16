@@ -1,59 +1,63 @@
-# SpreeAir Starter: Streiktag am BER
+# SpreeAir Starter: Strike Day at BER
 
-Starter für die Challenge der Deepslate GmbH. Ihr baut die Umbuchungs-Hotline der Airline SpreeAir als Voice Agent
-mit LiveKit und Deepslate. Am Ende eines Gesprächs muss im System wirklich etwas passiert sein: umgebucht, Hotel,
-Bahn-Gutschein oder Rückruf. Ein Agent, der Erfolg nur behauptet, zählt nicht.
+Starter for the Deepslate GmbH challenge. You build the rebooking hotline of the airline SpreeAir as a voice agent
+with LiveKit and Deepslate. By the end of a call, something must actually have happened in the system: a rebooking,
+a hotel, a rail voucher, or a callback. An agent that merely claims success does not count.
 
-Der Starter bringt einen Agent mit, der über Deepslate spricht und zwei Beispiel-Tools hat: Passagiere suchen und
-Rückruf anlegen. Alles andere baut ihr.
+The agent speaks English and German via Deepslate (it follows the caller's language), with a calm tone and patient turn-taking. Coughs, sneezes and background noise don't cut it off: speech detection is tuned with `DEEPSLATE_VAD_CONFIDENCE`, `DEEPSLATE_VAD_START_MS` and `DEEPSLATE_VAD_MIN_VOLUME` in `.env.local`, and the call page cleans the microphone audio. Its tools cover the whole API:
+look up a booking by PNR and then verify the last name (or identify by name and destination), alternative flights, rebooking, hotel, rail voucher and
+callback. Each tool checks the strike rules in code before it changes anything, acts only on passengers looked up
+and flights offered in the same call, and re-reads the passenger after every write to check the change shows up.
+Every call is logged to `logs/calls/` (what was said, plus each tool call and its API result). At the start of every call the agent loads the live
+rules (`/regeln`) and situation reports (`/lage`) into its system prompt.
 
-## Schnellstart mit Claude Code
+## Quick start with Claude Code
 
-Sagt eurem Claude Code:
+Tell your Claude Code:
 
-> Klon https://github.com/david-jankowski/spreeair-starter und richte es nach der CLAUDE.md ein.
+> Clone https://github.com/david-jankowski/spreeair-starter and set it up according to CLAUDE.md.
 
-Claude prüft die Werkzeuge, installiert die Abhängigkeiten und führt euch durch die Zugangsdaten. Die Schlüssel tragt
-ihr selbst mit `./configure.sh` ein, nicht im Chat. Andere Coding-Assistenten: lasst sie `CLAUDE.md` lesen.
+Claude checks the tools, installs the dependencies, and walks you through the credentials. You enter the keys
+yourself with `./configure.sh`, not in the chat. Other coding assistants: have them read `CLAUDE.md`.
 
-Von Hand geht es mit den Schritten unten.
+To do it by hand, follow the steps below.
 
-## Was ihr braucht
+## What you need
 
-- euren Team-Key für die SpreeAir-Schnittstelle (`SPREEAIR_KEY`), den bekommt ihr von der Orga
-- einen eigenen Account auf der Deepslate-Plattform. Dort findet ihr Vendor ID, Organization ID, API Key und
-  die ID einer Stimme (`DEEPSLATE_*`)
-- das Sprachmodell `opal-v3.0-preview`, freigeschaltet für eure Organisation (siehe unten)
-- die Links:
-  - API-Doku: https://spreeair-production.up.railway.app/docs
-  - Agent Desk (eure Daten und das Audit-Log live, Login mit dem Team-Key): https://spreeair-production.up.railway.app/desk
+- your team key for the SpreeAir API (`SPREEAIR_KEY`), which you get from the organizers
+- your own account on the Deepslate platform. There you will find the Vendor ID, Organization ID, API Key and
+  the ID of a voice (`DEEPSLATE_*`)
+- the language model `opal-v3.0-preview`, enabled for your organization (see below)
+- the links:
+  - API docs: https://spreeair-production.up.railway.app/docs
+  - Agent Desk (your data and the audit log, live; log in with the team key): https://spreeair-production.up.railway.app/desk
 
-## Voraussetzungen
+## Prerequisites
 
-Geprüft auf macOS mit Homebrew:
+Tested on macOS with Homebrew:
 
 ```bash
 brew install uv livekit livekit-cli
 ```
 
-Linux: `uv` von https://docs.astral.sh/uv/ und LiveKit-Server plus CLI von https://docs.livekit.io/home/self-hosting/local/.
-Windows: am einfachsten über WSL.
+Linux: `uv` from https://docs.astral.sh/uv/ and the LiveKit server plus CLI from https://docs.livekit.io/home/self-hosting/local/.
+Windows: easiest via WSL.
 
-## Einrichten
+## Setup
 
 ```bash
 ./configure.sh
 ```
 
-Das Skript legt `.env.local` an und fragt nach Team-Key und Deepslate-Daten. Einfügen, Enter. Schlüssel werden
-beim Einfügen nicht angezeigt, Enter ohne Eingabe behält den bisherigen Wert. Ihr könnt `.env.local` auch von Hand
-ausfüllen (Vorlage: `.env.example`). `LIVEKIT_API_SECRET` bleibt leer, das erzeugt `start.sh` beim ersten Start.
+The script creates `.env.local` and asks for the team key and your Deepslate details. Paste, press Enter. Keys are
+not shown while pasting; pressing Enter without input keeps the existing value. You can also fill in `.env.local`
+by hand (template: `.env.example`). Leave `LIVEKIT_API_SECRET` empty; `start.sh` generates it on first start.
 
-Der Starter nutzt das Modell `opal-v3.0-preview` (`DEEPSLATE_MODEL` in `.env.local`). Preview-Modelle müsst ihr
-einmal für eure Organisation freischalten, sonst lehnt Deepslate die Verbindung ab: Auf der Deepslate-Plattform
-**Organization → Basic Data** öffnen, in der Karte **Experiments** beim Modell auf **Enable** klicken und bestätigen.
+The starter uses the model `opal-v3.0-preview` (`DEEPSLATE_MODEL` in `.env.local`). Preview models must be enabled
+once for your organization, otherwise Deepslate rejects the connection: on the Deepslate platform open
+**Organization → Basic Data**, and in the **Experiments** card click **Enable** next to the model and confirm.
 
-Dann:
+Then:
 
 ```bash
 uv sync
@@ -63,64 +67,74 @@ uv sync
 uv run check.py
 ```
 
-`check.py` fragt `/regeln` und `/lage` ab und ändert nichts. Zweimal `ok` heißt: Key und Verbindung stimmen.
+`check.py` queries `/regeln` (rules) and `/lage` (current situation) and changes nothing. Two `ok` lines mean your
+key and connection are working.
 
-## Mit dem Agent sprechen
+## Talking to the agent
 
-**Im Browser (für die Demo):**
+**In the browser (for the demo):**
 
 ```bash
 ./start.sh
 ```
 
-Das startet einen lokalen LiveKit-Server, die Anruf-Seite und den Agent. Dann http://localhost:8000 öffnen,
-„Anrufen“ klicken und das Mikrofon erlauben. Der Agent kommt in den Raum und begrüßt euch.
-Jeder Anruf bekommt einen eigenen Raum. Was gesagt wird, erscheint unter dem Knopf, sofern das Modell Transkripte liefert.
+This starts a local LiveKit server, the call page, and the agent. Then open http://localhost:8000, click
+**Call** and allow the microphone. The agent joins the room and greets you. Each call gets its own room.
 
-macOS fragt beim ersten Start, ob `livekit-server` Verbindungen annehmen darf: erlauben. Nach einem Wechsel des
-WLANs `start.sh` neu starten.
+The same page is the agent console for the demo. Next to the call button it shows the passenger on the line: their
+booking and current status, what changed during the call, earlier calls with the same PNR, the agent's actions, and
+a hand-off summary for a colleague. Click a call under **Recent calls** to look at it again later. The panel reads
+the call logs in `logs/calls/`; **Refresh from API** reads the passenger live (at most once per 30 seconds, because
+the API is rate limited).
 
-`./token.sh` gibt zusätzlich einen Token aus, falls ihr mit einem anderen LiveKit-Client testen wollt.
+On first start, macOS asks whether `livekit-server` may accept incoming connections: allow it. After switching
+Wi-Fi networks, restart `start.sh`.
 
-**Im Terminal (schnell zum Testen, ohne Server):**
+`./token.sh` additionally prints a token in case you want to test with a different LiveKit client.
+
+**In the terminal (quick testing, no server):**
 
 ```bash
 uv run agent.py console
 ```
 
-## Dateien
+## Files
 
-| Datei | Zweck |
+| File | Purpose |
 |---|---|
-| `agent.py` | Der Agent: Anweisungen (`INSTRUCTIONS`), Tools, Start der Sitzung |
-| `spreeair.py` | Kleiner Client für die Schnittstelle, schickt den Key mit |
-| `CLAUDE.md` | Anleitung für Claude Code und andere Coding-Assistenten |
-| `configure.sh` | Fragt Team-Key und Deepslate-Daten ab und schreibt sie in `.env.local` |
-| `check.py` | Prüft `.env.local` und die Verbindung |
-| `start.sh` | Lokaler LiveKit-Server, Anruf-Seite und Agent, Strg+C beendet alles |
-| `web.py`, `web/index.html` | Anruf-Seite unter http://localhost:8000 |
-| `token.sh` | Token für andere LiveKit-Clients |
-| `livekit.yaml` | Konfiguration des lokalen LiveKit-Servers |
+| `agent.py` | The agent: instructions (`INSTRUCTIONS`), tools, session startup |
+| `spreeair.py` | Small client for the API; sends the key along |
+| `settings.py` | Loads `.env.local`, the only source of keys and settings; it overrides anything set in the shell |
+| `loudness.py` | Levels the agent's speaking volume so it stays the same across turns and calls (`AGENT_VOLUME_DBFS`) |
+| `CLAUDE.md` | Instructions for Claude Code and other coding assistants |
+| `configure.sh` | Asks for the team key and Deepslate details and writes them to `.env.local` |
+| `check.py` | Checks `.env.local` and the connection |
+| `start.sh` | Local LiveKit server, call page and agent; Ctrl+C stops everything |
+| `web.py`, `web/index.html` | Call page and agent console at http://localhost:8000 |
+| `call_log.py` | Writes one log per call to `logs/calls/` and builds the hand-off summary for callbacks |
+| `token.sh` | Token for other LiveKit clients |
+| `livekit.yaml` | Configuration of the local LiveKit server |
 
-## Eigene Tools
+## Your own tools
 
-Jedes Tool ist eine Methode mit `@function_tool()` in der Klasse `Hotline`. Der Docstring und die `Args` sind das,
-was das Modell über das Tool erfährt. Gebt das Ergebnis der Schnittstelle als Text zurück, auch Fehler:
+Each tool is a method decorated with `@function_tool()` in the `Hotline` class. The docstring and the `Args` are
+what the model learns about the tool. Return the API result as text, including errors:
 
 ```python
 @function_tool()
-async def mein_tool(self, context: RunContext, parameter: str) -> str:
-    """Was das Tool tut.
+async def my_tool(self, context: RunContext, parameter: str) -> str:
+    """What the tool does.
 
     Args:
-        parameter: Was der Parameter bedeutet
+        parameter: What the parameter means
     """
-    return as_text(await self.api.get("/pfad", {"parameter": parameter}))
+    return as_text(await self.api.get("/path", {"parameter": parameter}))
 ```
 
-Welche Endpoints es gibt, steht unter `/docs`.
+The available endpoints are listed under `/docs`. Note that the SpreeAir API itself uses German paths and field
+names (e.g. `/passagiere`, `passagierId`).
 
-## LiveKit Cloud statt lokal
+## LiveKit Cloud instead of local
 
-Wer lieber LiveKit Cloud nutzt: In `.env.local` `LIVEKIT_URL`, `LIVEKIT_API_KEY` und `LIVEKIT_API_SECRET` aus dem
-Cloud-Projekt eintragen. `start.sh` startet dann keinen lokalen Server, nur Anruf-Seite und Agent.
+If you prefer LiveKit Cloud: set `LIVEKIT_URL`, `LIVEKIT_API_KEY` and `LIVEKIT_API_SECRET` in `.env.local` from
+your cloud project. `start.sh` then does not start a local server, only the call page and the agent.

@@ -1,7 +1,7 @@
-"""Kleiner Client für die SpreeAir Partner-Schnittstelle.
+"""Small client for the SpreeAir partner API.
 
-Doku: {SPREEAIR_BASE_URL ohne /api/v1}/docs
-Jede Anfrage schickt den Header X-SpreeAir-Key mit eurem Team-Key.
+Docs: {SPREEAIR_BASE_URL without /api/v1}/docs
+Every request sends the X-SpreeAir-Key header with your team key.
 """
 
 import json
@@ -10,7 +10,9 @@ from typing import Any
 
 import httpx
 
-# Wie lange auf eine Antwort gewartet wird, in Sekunden.
+import settings  # noqa: F401  (loads .env.local, the only source of keys)
+
+# How long to wait for a response, in seconds.
 TIMEOUT_S = 30.0
 
 
@@ -34,7 +36,7 @@ class SpreeAir:
         return await self._send("POST", path, json=body)
 
     async def _send(self, method: str, path: str, **kwargs: Any) -> dict[str, Any]:
-        """Gibt immer {"status": <HTTP-Code>, "body": <Antwort>} zurück, auch bei Fehlern."""
+        """Always returns {"status": <HTTP code>, "body": <response>}, even on errors."""
         try:
             response = await self._http.request(method, path, **kwargs)
         except httpx.HTTPError as error:
@@ -50,5 +52,5 @@ class SpreeAir:
 
 
 def as_text(result: dict[str, Any]) -> str:
-    """Ergebnis als kompakter Text für das Modell."""
+    """Result as compact text for the model."""
     return json.dumps(result, ensure_ascii=False)
